@@ -1,0 +1,473 @@
+"""
+Per-App PipeWire Audio Mixer + Discord Voice Participants RPC + Cider 4 Now Playing.
+- Zero external dependencies beyond Python stdlib + optional Pillow for album art resizing.
+"""
+
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import threading
+import time
+import urllib.request
+import uuid
+
+try:
+    from PIL import Image
+    HAS_PIL = True
+except Exception:
+    HAS_PIL = False
+
+DISCORD_SETTINGS_PATH = os.path.expanduser("~/.config/opendeck/settings/me.amankhanna.oadiscord.sdPlugin.json")
+CIDER_SETTINGS_PATH = os.path.expanduser("~/.config/opendeck/settings/sh.cider.streamdeck.sdPlugin.json")
+
+
+# ---------------------------------------------------------------------------
+# 1. Per-App PipeWire Mixer (only apps outputting sound) + App Icon Resolver
+# ---------------------------------------------------------------------------
+_app_icon_cache = {}  # icon_key -> png bytes (or b"" if not found)
+_icon_index_built = False
+_icon_index = {}  # lowercase stem -> file path
+
+
+def _build_icon_index():
+    global _icon_index_built
+    if _icon_index_built:
+        return
+    _icon_index_built = True
+    dirs = [
+        "/usr/share/icons/hicolor/64x64/apps",
+        "/usr/share/icons/hicolor/48x48/apps",
+        "/usr/share/icons/hicolor/128x128/apps",
+        "/usr/share/icons/hicolor/256x256/apps",
+        "/usr/share/icons/hicolor/96x96/apps",
+        "/usr/share/pixmaps",
+        "/var/lib/flatpak/exports/share/icons/hicolor/64x64/apps",
+        "/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps",
+        "/var/lib/flatpak/exports/share/icons/hicolor/256x256/apps",
+        os.path.expanduser("~/.local/share/icons/hicolor/64x64/apps"),
+        os.path.expanduser("~/.local/share/icons/hicolor/96x96/apps"),
+        os.path.expanduser("~/.local/share/icons/hicolor/128x128/apps"),
+        os.path.expanduser("~/.local/share/icons/hicolor/256x256/apps"),
+    ]
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        try:
+            for fn in os.listdir(d):
+                if fn.lower().endswith(".png"):
+                    stem = fn[:-4].lower()
+                    if stem not in _icon_index:
+                        _icon_index[stem] = os.path.join(d, fn)
+        except Exception:
+            pass
+
+
+def _resolve_app_icon(app_name, binary_name="", icon_name=""):
+    key = re.sub(r"[^a-z0-9_.-]+", "_", (app_name or binary_name or icon_name or "app").lower()).strip("_") or "app"
+    if key in _app_icon_cache:
+        return key
+
+    _build_icon_index()
+    cands = []
+    for raw in (icon_name, binary_name, app_name):
+        if not raw:
+            continue
+        low = raw.strip().lower()
+        cands.append(low)
+        if "." in low:
+            cands.append(low.split(".")[-1])
+        if " " in low:
+            cands.append(low.split()[0])
+    # Helpful aliases for common desktop/browser/voice apps
+    joined = " ".join(cands)
+    if "discord" in joined or "webrtc" in joined:
+        cands.insert(0, "discord")
+    if "cider" in joined:
+        cands.insert(0, "cider")
+    if "obs" in joined:
+        cands.insert(0, "com.obsproject.studio")
+    if "firefox" in joined:
+        cands.insert(0, "firefox")
+    if "chrome" in joined or "chromium" in joined:
+        cands.extend(["google-chrome", "chromium", "chromium-browser"])
+    if "brave" in joined:
+        cands.insert(0, "brave-browser")
+    if "steam" in joined:
+        cands.insert(0, "steam")
+    if "vlc" in joined:
+        cands.insert(0, "vlc")
+    if "spotify" in joined:
+        cands.insert(0, "spotify")
+
+    found_path = None
+    for c in cands:
+        if c in _icon_index:
+            found_path = _icon_index[c]
+            break
+    if not found_path:
+        for c in cands:
+            if len(c) < 3:
+                continue
+            for stem, p in _icon_index.items():
+                if c in stem:
+                    found_path = p
+                    break
+            if found_path:
+                break
+
+    png_bytes = b""
+    if found_path and os.path.isfile(found_path):
+        try:
+            if HAS_PIL:
+                im = Image.open(found_path).convert("RGBA")
+                im.thumbnail((40, 40), Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG", optimize=True)
+                png_bytes = buf.getvalue()
+            else:
+                with open(found_path, "rb") as f:
+                    png_bytes = f.read()
+        except Exception:
+            png_bytes = b""
+    _app_icon_cache[key] = png_bytes
+    return key
+
+
+def get_cached_app_icons():
+    return {k: v for k, v in _app_icon_cache.items() if v}
+
+
+def read_mixer_apps():
+    apps = []
+    if not shutil.which("pactl"):
+        return apps
+
+    # Application playback streams
+    try:
+        out = subprocess.check_output(
+            ["pactl", "list", "sink-inputs"], stderr=subprocess.DEVNULL, timeout=1.0
+        ).decode("utf-8", "replace")
+        cur = None
+
+        def _flush(item):
+            if item and not item.get("_internal"):
+                nm = item.get("name") or f"App #{item['id']}"
+                ikey = _resolve_app_icon(nm, item.get("_bin", ""), item.get("_icon", ""))
+                apps.append({
+                    "id": item["id"],
+                    "name": nm,
+                    "iconKey": ikey,
+                    "volume": item.get("volume", 100),
+                    "muted": item.get("muted", False),
+                    "isMic": False,
+                })
+
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("Sink Input #"):
+                _flush(cur)
+                try:
+                    sid = int(s.split("#", 1)[1].strip())
+                except Exception:
+                    sid = 0
+                cur = {"id": sid, "volume": 100, "muted": False, "_internal": False, "_bin": "", "_icon": ""}
+            elif cur is not None:
+                if s.startswith("Mute:"):
+                    cur["muted"] = "yes" in s.lower()
+                elif s.startswith("Volume:"):
+                    m = re.search(r"(\d+)%", s)
+                    if m:
+                        cur["volume"] = min(150, int(m.group(1)))
+                elif s.startswith("application.name ="):
+                    val = s.split("=", 1)[1].strip().strip('"')
+                    if val:
+                        if val == "WEBRTC VoiceEngine":
+                            val = "Discord (Voix)"
+                        cur["name"] = val
+                elif s.startswith("application.process.binary ="):
+                    cur["_bin"] = s.split("=", 1)[1].strip().strip('"')
+                elif s.startswith("application.icon_name ="):
+                    cur["_icon"] = s.split("=", 1)[1].strip().strip('"')
+                elif s.startswith("media.name ="):
+                    val = s.split("=", 1)[1].strip().strip('"')
+                    if "Sortie Virtuelle" in val or "audio_duplique" in val:
+                        cur["_internal"] = True
+                    elif not cur.get("name") and val:
+                        cur["name"] = val
+        _flush(cur)
+    except Exception:
+        pass
+    return apps[:10]
+
+
+def set_app_volume(app_id, volume_pct, toggle_mute=False):
+    if not shutil.which("pactl"):
+        return
+    try:
+        if app_id == 0xFFFFFFFF:
+            if toggle_mute:
+                subprocess.run(["pactl", "set-source-mute", "@DEFAULT_SOURCE@", "toggle"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+            else:
+                v = max(0, min(150, int(volume_pct)))
+                subprocess.run(["pactl", "set-source-volume", "@DEFAULT_SOURCE@", f"{v}%"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+        else:
+            if toggle_mute:
+                subprocess.run(["pactl", "set-sink-input-mute", str(app_id), "toggle"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+            else:
+                v = max(0, min(150, int(volume_pct)))
+                subprocess.run(["pactl", "set-sink-input-volume", str(app_id), f"{v}%"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# 2. Discord Voice Channel Participants (Local RPC IPC)
+# ---------------------------------------------------------------------------
+class DiscordVoiceClient:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.sock = None
+        self.self_user_id = None
+        self.last_connect_try = 0.0
+        self.channel_name = ""
+        self.users = []
+
+    def _find_ipc_path(self):
+        runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+        for p in (
+            os.path.join(runtime, "discord-ipc-0"),
+            os.path.join(runtime, "discord-ipc-1"),
+            "/tmp/discord-ipc-0",
+        ):
+            if os.path.exists(p):
+                return p
+        return None
+
+    def _load_creds(self):
+        if not os.path.isfile(DISCORD_SETTINGS_PATH):
+            return None, None
+        try:
+            d = json.load(open(DISCORD_SETTINGS_PATH, "r", encoding="utf-8"))
+            cid = d.get("clientId")
+            tok = d.get("accessToken")
+            if cid and tok:
+                return cid, tok
+        except Exception:
+            pass
+        return None, None
+
+    def _send(self, op, obj):
+        b = json.dumps(obj).encode("utf-8")
+        self.sock.sendall(struct.pack("<II", op, len(b)) + b)
+
+    def _recv(self):
+        hdr = b""
+        while len(hdr) < 8:
+            c = self.sock.recv(8 - len(hdr))
+            if not c:
+                raise ConnectionError("Discord IPC closed")
+            hdr += c
+        op, ln = struct.unpack("<II", hdr)
+        body = b""
+        while len(body) < ln:
+            c = self.sock.recv(ln - len(body))
+            if not c:
+                raise ConnectionError("Discord IPC body closed")
+            body += c
+        return op, json.loads(body.decode("utf-8", "replace"))
+
+    def _close(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+
+    def _ensure_connected(self):
+        if self.sock:
+            return True
+        now = time.time()
+        if now - self.last_connect_try < 5.0:
+            return False
+        self.last_connect_try = now
+        ipc = self._find_ipc_path()
+        cid, tok = self._load_creds()
+        if not ipc or not cid or not tok:
+            return False
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(2.5)
+            s.connect(ipc)
+            self.sock = s
+            self._send(0, {"v": 1, "client_id": cid})
+            _, ready = self._recv()
+            user = (ready.get("data") or {}).get("user") or {}
+            self.self_user_id = user.get("id")
+            self._send(1, {"cmd": "AUTHENTICATE", "args": {"access_token": tok}, "nonce": str(uuid.uuid4())})
+            _, auth = self._recv()
+            if auth.get("evt") == "ERROR":
+                self._close()
+                return False
+            return True
+        except Exception:
+            self._close()
+            return False
+
+    def poll_voice_channel(self):
+        with self.lock:
+            if not self._ensure_connected():
+                self.channel_name = ""
+                self.users = []
+                return {"channel": "", "users": []}
+            try:
+                nonce = str(uuid.uuid4())
+                self._send(1, {"cmd": "GET_SELECTED_VOICE_CHANNEL", "args": {}, "nonce": nonce})
+                _, resp = self._recv()
+                data = resp.get("data")
+                if not isinstance(data, dict):
+                    self.channel_name = ""
+                    self.users = []
+                else:
+                    self.channel_name = data.get("name") or ""
+                    out_users = []
+                    for vs in (data.get("voice_states") or []):
+                        u = vs.get("user") or {}
+                        uid = str(u.get("id") or "")
+                        if not uid or uid == self.self_user_id:
+                            continue
+                        name = vs.get("nick") or u.get("global_name") or u.get("username") or uid
+                        vol = int(round(float(vs.get("volume", 100))))
+                        out_users.append({
+                            "id": uid,
+                            "name": name,
+                            "volume": max(0, min(200, vol)),
+                            "mute": bool(vs.get("mute", False)),
+                        })
+                    self.users = out_users[:12]
+            except Exception:
+                self._close()
+                self.channel_name = ""
+                self.users = []
+            return {"channel": self.channel_name, "users": list(self.users)}
+
+    def set_user_voice(self, user_id, volume=None, toggle_mute=False):
+        with self.lock:
+            if not self._ensure_connected():
+                return
+            try:
+                args = {"user_id": str(user_id)}
+                if toggle_mute:
+                    cur_mute = False
+                    for u in self.users:
+                        if u["id"] == str(user_id):
+                            cur_mute = u["mute"]
+                            u["mute"] = not cur_mute
+                            break
+                    args["mute"] = not cur_mute
+                elif volume is not None:
+                    v = max(0, min(200, int(volume)))
+                    args["volume"] = v
+                    for u in self.users:
+                        if u["id"] == str(user_id):
+                            u["volume"] = v
+                            break
+                self._send(1, {"cmd": "SET_USER_VOICE_SETTINGS", "args": args, "nonce": str(uuid.uuid4())})
+                self._recv()
+            except Exception:
+                self._close()
+
+
+# ---------------------------------------------------------------------------
+# 3. Cider 4 Now Playing + Album Artwork Cache
+# ---------------------------------------------------------------------------
+class CiderNowPlaying:
+    def __init__(self):
+        self.last_art_url = ""
+        self.art_bytes = b""
+        self.info = {"title": "", "artist": "", "album": ""}
+
+    def _get_token(self):
+        if not os.path.isfile(CIDER_SETTINGS_PATH):
+            return ""
+        try:
+            return json.load(open(CIDER_SETTINGS_PATH, "r", encoding="utf-8")).get("token", "")
+        except Exception:
+            return ""
+
+    def poll(self):
+        """Returns (info_dict, new_artwork_bytes_or_None)."""
+        tok = self._get_token()
+        if not tok:
+            return self.info, None
+        try:
+            req = urllib.request.Request(
+                "http://127.0.0.1:10767/api/v2/playback/now-playing",
+                headers={"apptoken": tok},
+            )
+            with urllib.request.urlopen(req, timeout=1.2) as r:
+                d = json.loads(r.read().decode("utf-8")).get("data") or {}
+            title = d.get("name") or ""
+            artist = d.get("artistName") or ""
+            album = d.get("albumName") or ""
+            self.info = {"title": title, "artist": artist, "album": album}
+
+            art_url = ((d.get("artwork") or {}).get("url") or "").replace("{w}", "200").replace("{h}", "200")
+            new_art = None
+            if art_url and art_url != self.last_art_url:
+                self.last_art_url = art_url
+                try:
+                    with urllib.request.urlopen(art_url, timeout=3.0) as ar:
+                        raw = ar.read()
+                    if HAS_PIL:
+                        im = Image.open(io.BytesIO(raw)).convert("RGB")
+                        im.thumbnail((200, 200))
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=85)
+                        raw = buf.getvalue()
+                    self.art_bytes = raw
+                    new_art = raw
+                except Exception:
+                    pass
+            return self.info, new_art
+        except Exception:
+            return self.info, None
+
+    def control(self, action):
+        """Send playback command ('previous', 'playpause', 'next') to Cider 4, fallback playerctl."""
+        if action not in ("previous", "playpause", "next"):
+            return False
+        cider_ep = "toggle" if action == "playpause" else action
+        tok = self._get_token()
+        if tok:
+            try:
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:10767/api/v2/playback/{cider_ep}",
+                    data=b"{}",
+                    headers={"apptoken": tok, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=1.5) as r:
+                    if 200 <= r.status < 300:
+                        return True
+            except Exception:
+                pass
+        # Fallback to MPRIS via playerctl
+        pctl = shutil.which("playerctl")
+        if pctl:
+            p_act = "play-pause" if action == "playpause" else action
+            try:
+                subprocess.run([pctl, p_act], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
+                return True
+            except Exception:
+                pass
+        return False

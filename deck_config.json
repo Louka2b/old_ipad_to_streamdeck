@@ -1,0 +1,107 @@
+{
+  "cols": 5,
+  "rows": 3,
+  "theme": {
+    "preset": "dark_pro",
+    "background": "#111318",
+    "accent": "#2f6fed",
+    "wallpaper": "",
+    "radius": 16,
+    "spacing": 12,
+    "shadowDepth": 0,
+    "fontSize": 14,
+    "iconSize": 30,
+    "brightness": 100,
+    "hideTopbar": false,
+    "customCss": ""
+  },
+  "opendeck": {
+    "enabled": true,
+    "defaultMode": true,
+    "deviceName": "iPad Stream Deck",
+    "rows": 3,
+    "columns": 5
+  },
+  "pages": [
+    {
+      "name": "Monitoring",
+      "cols": 4,
+      "rows": 2,
+      "buttons": [
+        {
+          "label": "CPU",
+          "widget": "cpu",
+          "subWidget": "cpu_temp",
+          "color": "#161b22",
+          "borderColor": "#3fb950",
+          "type": "shell",
+          "command": ""
+        },
+        {
+          "label": "RAM",
+          "widget": "ram",
+          "subWidget": "ram_gb",
+          "color": "#161b22",
+          "borderColor": "#a371f7",
+          "type": "shell",
+          "command": ""
+        },
+        {
+          "label": "Temp CPU",
+          "widget": "cpu_temp",
+          "subtitle": "Ryzen",
+          "color": "#161b22",
+          "borderColor": "#f0883e",
+          "type": "shell",
+          "command": ""
+        },
+        {
+          "label": "Reseau",
+          "widget": "net",
+          "graphWidget": "net_pct",
+          "subtitle": "Ethernet",
+          "color": "#161b22",
+          "borderColor": "#2f81f7",
+          "type": "shell",
+          "command": ""
+        },
+        {
+          "label": "CG Usage",
+          "widget": "gpu_usage",
+          "subWidget": "gpu_info",
+          "color": "#161b22",
+          "borderColor": "#da3633",
+          "type": "shell",
+          "command": ""
+        },
+        {
+          "label": "VRAM",
+          "widget": "gpu_vram",
+          "subtitle": "RX 6650 XT",
+          "color": "#161b22",
+          "borderColor": "#d29922",
+          "type": "shell",
+          "command": ""
+        },
+        {
+          "label": "Encodage CG",
+          "widget": "gpu_enc",
+          "subtitle": "VCN Encode",
+          "color": "#161b22",
+          "borderColor": "#8957e5",
+          "type": "shell",
+          "command": ""
+        },
+        {
+          "label": "Decodage CG",
+          "widget": "gpu_dec",
+          "subtitle": "VCN Decode",
+          "color": "#161b22",
+          "borderColor": "#388bfd",
+          "type": "shell",
+          "command": ""
+        }
+      ]
+    }
+  ]
+}

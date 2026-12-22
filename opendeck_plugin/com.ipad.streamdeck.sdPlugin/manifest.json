@@ -1,0 +1,15 @@
+{
+  "Name": "iPad Stream Deck",
+  "Author": "iPad-StreamDeck",
+  "Version": "2.0.0",
+  "Icon": "icon",
+  "Category": "iPad Stream Deck",
+  "Actions": [],
+  "OS": [
+    {
+      "Platform": "linux"
+    }
+  ],
+  "CodePathLin": "run.sh",
+  "DeviceNamespace": "ip"
+}

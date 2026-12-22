@@ -1,0 +1,2263 @@
+/*
+ * iPadStreamDeck — Ultra-Optimized 60 FPS Native UIKit App for iPad 1 (iOS 5.1.1, armv7)
+ * - Persistent pre-built OpenDeck & Monitoring views (instant 0ms tab switching, zero allocs)
+ * - Floating flat iOS 27-style bottom pill slider (tap or swipe, pure CoreAnimation)
+ * - Background PNG decoding & opaque views tuned for Apple A4 / PowerVR SGX535 GPU
+ * - Connects directly over USB 2.0 via usbmuxd (TCP port 8766, <1ms latency)
+ */
+
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include <arpa/inet.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#define USB_LISTEN_PORT 8766
+
+// PC -> iPad frame types
+#define MSG_CONFIG    0x01
+#define MSG_WIDGETS   0x02
+#define MSG_OD_IMG    0x03
+#define MSG_OD_CLEAR  0x04
+#define MSG_ASSET_IMG 0x05
+#define MSG_ARTWORK   0x06
+
+// iPad -> PC frame types
+#define MSG_OD_KEY_DOWN 0x10
+#define MSG_OD_KEY_UP   0x11
+#define MSG_TRIGGER     0x12
+#define MSG_VOLUME      0x13
+#define MSG_PING        0x14
+#define MSG_MONITOR     0x15
+#define MSG_AUDIO_SINK  0x16
+#define MSG_APP_VOL     0x17
+#define MSG_DISCORD_VOL 0x18
+#define MSG_VOLUME_SET  0x19
+#define MSG_MEDIA_CMD   0x1A
+
+static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
+    if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
+    NSString *s = [hex hasPrefix:@"#"] ? [hex substringFromIndex:1] : hex;
+    if ([s length] != 6) return fallback;
+    unsigned int rgb = 0;
+    NSScanner *sc = [NSScanner scannerWithString:s];
+    if (![sc scanHexInt:&rgb]) return fallback;
+    return [UIColor colorWithRed:((rgb >> 16) & 0xFF) / 255.0f
+                           green:((rgb >> 8) & 0xFF) / 255.0f
+                            blue:(rgb & 0xFF) / 255.0f
+                           alpha:1.0f];
+}
+
+// 100% thread-safe pure CoreGraphics rounded-corner pre-decoder (safe on iOS 5.1.1 background threads!)
+static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) {
+    if (!src || size <= 0.0f) return nil;
+    CGImageRef cgImg = [src CGImage];
+    if (!cgImg) return src;
+    size_t dim = (size_t)ceilf(size);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, dim, dim, 8, dim * 4, cs,
+                                             kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return src;
+
+    CGFloat w = (CGFloat)dim;
+    CGFloat h = (CGFloat)dim;
+    // Fill opaque dark bezel background so the resulting UIImage needs NO alpha blending!
+    CGContextSetRGBFillColor(ctx, 0.043f, 0.051f, 0.071f, 1.0f);
+    CGContextFillRect(ctx, CGRectMake(0, 0, w, h));
+
+    // Rounded rectangle clip path in pure CoreGraphics
+    CGFloat r = radius;
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, r, 0);
+    CGContextAddArcToPoint(ctx, w, 0, w, r, r);
+    CGContextAddArcToPoint(ctx, w, h, w - r, h, r);
+    CGContextAddArcToPoint(ctx, 0, h, 0, h - r, r);
+    CGContextAddArcToPoint(ctx, 0, 0, r, 0, r);
+    CGContextClosePath(ctx);
+    CGContextClip(ctx);
+
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cgImg);
+
+    CGImageRef outCG = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!outCG) return src;
+    UIImage *out = [UIImage imageWithCGImage:outCG];
+    CGImageRelease(outCG);
+    return out ? out : src;
+}
+
+// ---------------------------------------------------------------------------
+// Ultra-lightweight CoreGraphics Live Sparkline Graph (30 samples, 0 allocs)
+// ---------------------------------------------------------------------------
+#define SPARK_MAX 30
+
+@interface SparklineView : UIView {
+    float _vals[SPARK_MAX];
+    int _count;
+    UIColor *_lineColor;
+    UIColor *_fillColor;
+}
+- (id)initWithFrame:(CGRect)frame color:(UIColor *)color bgColor:(UIColor *)bg;
+- (void)pushValue:(float)pct;
+@end
+
+@implementation SparklineView
+
+- (id)initWithFrame:(CGRect)frame color:(UIColor *)color bgColor:(UIColor *)bg {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = bg;
+        self.opaque = YES;
+        self.userInteractionEnabled = NO;
+        _lineColor = [color retain];
+        CGFloat r = 0.2f, g = 0.5f, b = 1.0f, a = 1.0f;
+        if ([color respondsToSelector:@selector(getRed:green:blue:alpha:)]) {
+            [color getRed:&r green:&g blue:&b alpha:&a];
+        }
+        _fillColor = [[UIColor colorWithRed:r green:g blue:b alpha:0.22f] retain];
+        _count = 0;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_lineColor release];
+    [_fillColor release];
+    [super dealloc];
+}
+
+- (void)pushValue:(float)pct {
+    if (pct < 0.0f) pct = 0.0f;
+    if (pct > 100.0f) pct = 100.0f;
+    if (_count < SPARK_MAX) {
+        _vals[_count++] = pct;
+    } else {
+        for (int i = 1; i < SPARK_MAX; i++) _vals[i - 1] = _vals[i];
+        _vals[SPARK_MAX - 1] = pct;
+    }
+    [self setNeedsDisplay];
+}
+
+- (void)drawRect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    [self.backgroundColor setFill];
+    CGContextFillRect(ctx, rect);
+
+    if (_count < 2) return;
+
+    CGFloat w = rect.size.width;
+    CGFloat h = rect.size.height;
+    CGFloat padTop = 4.0f;
+    CGFloat drawH = h - padTop - 2.0f;
+    CGFloat stepX = w / (CGFloat)(SPARK_MAX - 1);
+    CGFloat startX = w - (CGFloat)(_count - 1) * stepX;
+
+    // Subtle horizontal 50% guide line
+    CGContextSetRGBStrokeColor(ctx, 1.0f, 1.0f, 1.0f, 0.08f);
+    CGContextSetLineWidth(ctx, 1.0f);
+    CGContextMoveToPoint(ctx, 0, padTop + drawH * 0.5f);
+    CGContextAddLineToPoint(ctx, w, padTop + drawH * 0.5f);
+    CGContextStrokePath(ctx);
+
+    // Filled area under curve
+    CGContextBeginPath(ctx);
+    CGContextMoveToPoint(ctx, startX, h);
+    for (int i = 0; i < _count; i++) {
+        CGFloat x = startX + i * stepX;
+        CGFloat y = padTop + drawH * (1.0f - _vals[i] / 100.0f);
+        CGContextAddLineToPoint(ctx, x, y);
+    }
+    CGContextAddLineToPoint(ctx, w, h);
+    CGContextClosePath(ctx);
+    [_fillColor setFill];
+    CGContextFillPath(ctx);
+
+    // Crisp 2px stroke line
+    CGContextBeginPath(ctx);
+    for (int i = 0; i < _count; i++) {
+        CGFloat x = startX + i * stepX;
+        CGFloat y = padTop + drawH * (1.0f - _vals[i] / 100.0f);
+        if (i == 0) CGContextMoveToPoint(ctx, x, y);
+        else CGContextAddLineToPoint(ctx, x, y);
+    }
+    [_lineColor setStroke];
+    CGContextSetLineWidth(ctx, 2.0f);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextStrokePath(ctx);
+}
+
+@end
+
+static float parseWidgetPercent(NSString *val) {
+    if (![val isKindOfClass:[NSString class]] || [val length] == 0) return -1.0f;
+    NSRange slash = [val rangeOfString:@"/"];
+    if (slash.location != NSNotFound) {
+        float used = [[val substringToIndex:slash.location] floatValue];
+        float total = [[val substringFromIndex:slash.location + 1] floatValue];
+        if (total > 0.0f) return (used / total) * 100.0f;
+        return -1.0f;
+    }
+    if ([val rangeOfString:@"°"].location != NSNotFound || [val rangeOfString:@"C"].location != NSNotFound) {
+        return [val floatValue];
+    }
+    if ([val rangeOfString:@"%"].location != NSNotFound) {
+        return [val floatValue];
+    }
+    return -1.0f;
+}
+
+// ---------------------------------------------------------------------------
+// Main ViewController
+// ---------------------------------------------------------------------------
+@interface DeckViewController : UIViewController {
+    UIView *_topHeader;
+    UIView *_battFill;
+    UILabel *_battLabel;
+    UIView *_openDeckView;
+    UIView *_monitoringView;
+    UIView *_mixerView;
+    UIScrollView *_appsScroll;
+    UIScrollView *_discordScroll;
+    UILabel *_discordHeaderLbl;
+    UIView *_bottomBar;
+    UIView *_pillTrack;
+    UIView *_pillThumb;
+    NSMutableArray *_pillButtons;
+    UIView *_statusDot;
+    UILabel *_statusLabel;
+    UIView *_dimmerView;
+
+    // OLED Clock / Screensaver (#5) & Bottom-bar PC Volume Slider
+    NSTimer *_disconnectSleepTimer;
+    NSString *_transportName;
+    UIButton *_clockBtn;
+    UIButton *_barMuteBtn;
+    UISlider *_barVolSlider;
+    UILabel *_barVolLabel;
+    BOOL _isDraggingBarVol;
+    UIView *_clockOverlay;
+    UILabel *_bigClockLabel;
+    UILabel *_bigDateLabel;
+    UIImageView *_npArtView;
+    UILabel *_npTitleLabel;
+    UILabel *_npArtistLabel;
+    UIImage *_npArtwork;
+
+    // Bottom-left Control Dashboard (All PC Brightness, iPad Brightness, Main Monitor Input, PC Audio Output)
+    UIButton *_screenBtn;
+    UIView *_screenBackdrop;
+    UIView *_screenPanel;
+    UILabel *_brightValLabel;
+    UISlider *_brightSlider;
+    UILabel *_ipadBrightValLabel;
+    UISlider *_ipadBrightSlider;
+    UIView *_sinksContainer;
+    NSArray *_audioSinks;
+    NSArray *_mixerApps;
+    NSDictionary *_discordVoice;
+    NSDictionary *_nowPlaying;
+    BOOL _isDraggingMixerSlider;
+    int _pcBrightness;
+
+    NSDictionary *_config;
+    NSDictionary *_widgets;
+    NSDictionary *_toggleStates;
+    NSMutableDictionary *_odImages;     // NSNumber(pos) -> UIImage
+    NSMutableDictionary *_assetImages;  // NSString(path) -> UIImage
+    NSMutableDictionary *_odButtons;    // NSNumber(pos) -> UIButton
+    NSMutableDictionary *_widgetLabels; // NSNumber(btnIdx) -> UILabel
+    NSMutableDictionary *_widgetSubLabels; // NSNumber(btnIdx) -> UILabel
+    NSMutableDictionary *_widgetGraphs; // NSNumber(btnIdx) -> SparklineView
+
+    BOOL _usbConnected;
+    BOOL _odConnected;
+    NSInteger _activeTab; // 0 = OpenDeck, 1 = Monitoring, 2 = Mixeur
+    NSInteger _currentPage;
+    NSInteger _odRows;
+    NSInteger _odCols;
+    CGFloat _odKeySize;
+    NSInteger _brightness;
+
+    int _clientSock;
+    pthread_mutex_t _sockMutex;
+
+    NSTimer *_volRepeatTimer;
+    int8_t _volRepeatDelta;
+    BOOL _volRepeatStarted;
+}
+- (void)startUSBServer;
+@end
+
+@implementation DeckViewController
+
+- (id)init {
+    self = [super init];
+    if (self) {
+        _odImages = [[NSMutableDictionary alloc] init];
+        _assetImages = [[NSMutableDictionary alloc] init];
+        _odButtons = [[NSMutableDictionary alloc] init];
+        _widgetLabels = [[NSMutableDictionary alloc] init];
+        _widgetSubLabels = [[NSMutableDictionary alloc] init];
+        _widgetGraphs = [[NSMutableDictionary alloc] init];
+        _pillButtons = [[NSMutableArray alloc] init];
+        _odRows = 3;
+        _odCols = 5;
+        _odKeySize = 144.0f;
+        _brightness = 100;
+        _pcBrightness = 100;
+        _activeTab = 0;
+        _currentPage = 0;
+        _clientSock = -1;
+        pthread_mutex_init(&_sockMutex, NULL);
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_volRepeatTimer invalidate];
+    [_volRepeatTimer release];
+    _volRepeatTimer = nil;
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    pthread_mutex_destroy(&_sockMutex);
+    [_config release];
+    [_widgets release];
+    [_toggleStates release];
+    [_audioSinks release];
+    [_mixerApps release];
+    [_discordVoice release];
+    [_nowPlaying release];
+    [_npArtwork release];
+    [_odImages release];
+    [_assetImages release];
+    [_odButtons release];
+    [_widgetLabels release];
+    [_widgetSubLabels release];
+    [_widgetGraphs release];
+    [_pillButtons release];
+    [super dealloc];
+}
+
+- (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)o {
+    return UIInterfaceOrientationIsLandscape(o);
+}
+
+- (void)loadView {
+    CGRect bounds = [[UIScreen mainScreen] bounds];
+    CGFloat w = MAX(bounds.size.width, bounds.size.height);
+    CGFloat h = MIN(bounds.size.width, bounds.size.height);
+    UIColor *rootBg = [UIColor colorWithRed:0.067f green:0.075f blue:0.094f alpha:1.0f];
+
+    UIView *root = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    root.backgroundColor = rootBg;
+    root.opaque = YES;
+    root.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.view = root;
+    [root release];
+
+    CGFloat topH = 34.0f;
+    CGFloat barH = 62.0f;
+    CGRect contentFrame = CGRectMake(0, topH, w, h - topH - barH);
+
+    // Slim top header: mini StreamDeck logo on left + iPad battery indicator on right
+    _topHeader = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, topH)];
+    _topHeader.backgroundColor = rootBg;
+    _topHeader.opaque = YES;
+    _topHeader.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [self.view addSubview:_topHeader];
+    [_topHeader release];
+
+    // Mini 2x2 StreamDeck logo (4 tiny opaque squares, zero image overhead)
+    UIView *logoBox = [[UIView alloc] initWithFrame:CGRectMake(16, 9, 18, 18)];
+    logoBox.backgroundColor = rootBg;
+    logoBox.opaque = YES;
+    UIColor *lColors[4] = {
+        [UIColor colorWithRed:0.18f green:0.44f blue:0.93f alpha:1.0f],
+        [UIColor colorWithRed:0.54f green:0.34f blue:0.90f alpha:1.0f],
+        [UIColor colorWithRed:0.14f green:0.53f blue:0.21f alpha:1.0f],
+        [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
+    };
+    for (int i = 0; i < 4; i++) {
+        UIView *sq = [[UIView alloc] initWithFrame:CGRectMake((i % 2) * 10, (i / 2) * 10, 8, 8)];
+        sq.backgroundColor = lColors[i];
+        sq.layer.cornerRadius = 2.0f;
+        [logoBox addSubview:sq];
+        [sq release];
+    }
+    [_topHeader addSubview:logoBox];
+    [logoBox release];
+
+    UILabel *brandLbl = [[UILabel alloc] initWithFrame:CGRectMake(42, 7, 160, 22)];
+    brandLbl.backgroundColor = rootBg;
+    brandLbl.opaque = YES;
+    brandLbl.font = [UIFont boldSystemFontOfSize:13.0f];
+    brandLbl.textColor = [UIColor colorWithRed:0.82f green:0.86f blue:0.92f alpha:1.0f];
+    brandLbl.text = @"StreamDeck";
+    [_topHeader addSubview:brandLbl];
+    [brandLbl release];
+
+    _statusDot = [[UIView alloc] initWithFrame:CGRectMake(144, 14, 8, 8)];
+    _statusDot.backgroundColor = [UIColor colorWithRed:0.95f green:0.65f blue:0.25f alpha:1.0f];
+    _statusDot.layer.cornerRadius = 4.0f;
+    [_topHeader addSubview:_statusDot];
+    [_statusDot release];
+
+    _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(158, 7, 160, 22)];
+    _statusLabel.backgroundColor = rootBg;
+    _statusLabel.opaque = YES;
+    _statusLabel.textAlignment = UITextAlignmentLeft;
+    _statusLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    _statusLabel.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
+    _statusLabel.text = @"Attente USB...";
+    [_topHeader addSubview:_statusLabel];
+    [_statusLabel release];
+
+    // Battery percentage + flat battery icon on top-right
+    _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 150, 7, 96, 22)];
+    _battLabel.backgroundColor = rootBg;
+    _battLabel.opaque = YES;
+    _battLabel.textAlignment = UITextAlignmentRight;
+    _battLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    _battLabel.adjustsFontSizeToFitWidth = YES;
+    _battLabel.textColor = [UIColor colorWithRed:0.78f green:0.82f blue:0.88f alpha:1.0f];
+    _battLabel.text = @"--%";
+    _battLabel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [_topHeader addSubview:_battLabel];
+    [_battLabel release];
+
+    UIView *battShell = [[UIView alloc] initWithFrame:CGRectMake(w - 48, 10, 28, 15)];
+    battShell.backgroundColor = rootBg;
+    battShell.layer.cornerRadius = 3.5f;
+    battShell.layer.borderWidth = 1.5f;
+    battShell.layer.borderColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f].CGColor;
+    battShell.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [_topHeader addSubview:battShell];
+    [battShell release];
+
+    UIView *battTip = [[UIView alloc] initWithFrame:CGRectMake(w - 19, 14, 3, 7)];
+    battTip.backgroundColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
+    battTip.layer.cornerRadius = 1.0f;
+    battTip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [_topHeader addSubview:battTip];
+    [battTip release];
+
+    _battFill = [[UIView alloc] initWithFrame:CGRectMake(2.5f, 2.5f, 23.0f, 10.0f)];
+    _battFill.backgroundColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f];
+    _battFill.layer.cornerRadius = 1.5f;
+    [battShell addSubview:_battFill];
+    [_battFill release];
+
+    [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateBatteryUI) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(updateBatteryUI) name:UIDeviceBatteryStateDidChangeNotification object:nil];
+    [self updateBatteryUI];
+    [self performSelector:@selector(updateBatteryUI) withObject:nil afterDelay:1.0];
+    [NSTimer scheduledTimerWithTimeInterval:30.0 target:self selector:@selector(updateBatteryUI) userInfo:nil repeats:YES];
+
+    // Persistent pre-built containers (instant 0ms switching!)
+    _openDeckView = [[UIView alloc] initWithFrame:contentFrame];
+    _openDeckView.backgroundColor = rootBg;
+    _openDeckView.opaque = YES;
+    _openDeckView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_openDeckView];
+    [_openDeckView release];
+
+    _monitoringView = [[UIView alloc] initWithFrame:contentFrame];
+    _monitoringView.backgroundColor = rootBg;
+    _monitoringView.opaque = YES;
+    _monitoringView.hidden = YES;
+    _monitoringView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_monitoringView];
+    [_monitoringView release];
+
+    _mixerView = [[UIView alloc] initWithFrame:contentFrame];
+    _mixerView.backgroundColor = rootBg;
+    _mixerView.opaque = YES;
+    _mixerView.hidden = YES;
+    _mixerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_mixerView];
+    [_mixerView release];
+    [self buildMixerSkeletonInRect:contentFrame];
+
+    // Bottom floating pill bar (iOS 27 flat style, zero blur/shadow overhead)
+    _bottomBar = [[UIView alloc] initWithFrame:CGRectMake(0, h - barH, w, barH)];
+    _bottomBar.backgroundColor = rootBg;
+    _bottomBar.opaque = YES;
+    _bottomBar.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleTopMargin;
+    [self.view addSubview:_bottomBar];
+    [_bottomBar release];
+
+    CGFloat trackW = 340.0f;
+    CGFloat trackH = 42.0f;
+    _pillTrack = [[UIView alloc] initWithFrame:CGRectMake(w - trackW - 142.0f, 8, trackW, trackH)];
+    _pillTrack.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+    _pillTrack.layer.cornerRadius = 21.0f;
+    _pillTrack.layer.borderWidth = 1.0f;
+    _pillTrack.layer.borderColor = [UIColor colorWithRed:0.20f green:0.23f blue:0.29f alpha:1.0f].CGColor;
+    _pillTrack.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [_bottomBar addSubview:_pillTrack];
+    [_pillTrack release];
+
+    _pillThumb = [[UIView alloc] initWithFrame:CGRectMake(3, 3, (trackW - 6) / 2.0f, trackH - 6)];
+    _pillThumb.backgroundColor = [UIColor colorWithRed:0.43f green:0.25f blue:0.79f alpha:1.0f];
+    _pillThumb.layer.cornerRadius = 18.0f;
+    _pillThumb.userInteractionEnabled = NO;
+    [_pillTrack addSubview:_pillThumb];
+    [_pillThumb release];
+
+    UISwipeGestureRecognizer *swipeLeft = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onPillSwipe:)];
+    swipeLeft.direction = UISwipeGestureRecognizerDirectionLeft;
+    [_pillTrack addGestureRecognizer:swipeLeft];
+    [swipeLeft release];
+
+    UISwipeGestureRecognizer *swipeRight = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(onPillSwipe:)];
+    swipeRight.direction = UISwipeGestureRecognizerDirectionRight;
+    [_pillTrack addGestureRecognizer:swipeRight];
+    [swipeRight release];
+
+    // Bottom-left OLED Clock / Screensaver button
+    _clockBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _clockBtn.frame = CGRectMake(14.0f, 10, 96.0f, 38.0f);
+    _clockBtn.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+    _clockBtn.layer.cornerRadius = 19.0f;
+    _clockBtn.layer.borderWidth = 1.0f;
+    _clockBtn.layer.borderColor = [UIColor colorWithRed:0.22f green:0.26f blue:0.34f alpha:1.0f].CGColor;
+    _clockBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [_clockBtn setTitle:@"Horloge" forState:UIControlStateNormal];
+    [_clockBtn setTitleColor:[UIColor colorWithRed:0.86f green:0.90f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
+    [_clockBtn addTarget:self action:@selector(onOpenClockOverlay) forControlEvents:UIControlEventTouchDown];
+    [_bottomBar addSubview:_clockBtn];
+
+    // Global PC Volume Slider right to the left of the pill selector!
+    CGFloat volBoxX = 120.0f;
+    CGFloat volBoxW = MAX(180.0f, w - 142.0f - 396.0f - volBoxX - 14.0f);
+    UIView *volBox = [[UIView alloc] initWithFrame:CGRectMake(volBoxX, 10, volBoxW, 38.0f)];
+    volBox.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+    volBox.layer.cornerRadius = 19.0f;
+    volBox.layer.borderWidth = 1.0f;
+    volBox.layer.borderColor = [UIColor colorWithRed:0.20f green:0.23f blue:0.29f alpha:1.0f].CGColor;
+    [_bottomBar addSubview:volBox];
+    [volBox release];
+
+    _barMuteBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _barMuteBtn.frame = CGRectMake(6, 5, 48, 28);
+    _barMuteBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.21f blue:0.28f alpha:1.0f];
+    _barMuteBtn.layer.cornerRadius = 14.0f;
+    _barMuteBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+    [_barMuteBtn setTitle:@"SON" forState:UIControlStateNormal];
+    [_barMuteBtn addTarget:self action:@selector(onBarMuteTap) forControlEvents:UIControlEventTouchDown];
+    [volBox addSubview:_barMuteBtn];
+
+    _barVolSlider = [[UISlider alloc] initWithFrame:CGRectMake(60, 5, volBoxW - 116, 28)];
+    _barVolSlider.minimumValue = 0.0f;
+    _barVolSlider.maximumValue = 100.0f;
+    _barVolSlider.value = 70.0f;
+    _barVolSlider.continuous = YES;
+    [_barVolSlider addTarget:self action:@selector(onBarVolDown) forControlEvents:UIControlEventTouchDown];
+    [_barVolSlider addTarget:self action:@selector(onBarVolChanged:) forControlEvents:UIControlEventValueChanged];
+    [_barVolSlider addTarget:self action:@selector(onBarVolUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [volBox addSubview:_barVolSlider];
+    [_barVolSlider release];
+
+    _barVolLabel = [[UILabel alloc] initWithFrame:CGRectMake(volBoxW - 52, 5, 44, 28)];
+    _barVolLabel.backgroundColor = volBox.backgroundColor;
+    _barVolLabel.opaque = YES;
+    _barVolLabel.textAlignment = UITextAlignmentRight;
+    _barVolLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    _barVolLabel.textColor = [UIColor colorWithRed:0.95f green:0.65f blue:0.25f alpha:1.0f];
+    _barVolLabel.text = @"70%";
+    [volBox addSubview:_barVolLabel];
+    [_barVolLabel release];
+
+    // Bottom-right Control Dashboard button (flat pill)
+    _screenBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _screenBtn.frame = CGRectMake(w - 130.0f, 10, 114.0f, 38.0f);
+    _screenBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    _screenBtn.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+    _screenBtn.layer.cornerRadius = 19.0f;
+    _screenBtn.layer.borderWidth = 1.0f;
+    _screenBtn.layer.borderColor = [UIColor colorWithRed:0.22f green:0.26f blue:0.34f alpha:1.0f].CGColor;
+    _screenBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [_screenBtn setTitle:@"Controle" forState:UIControlStateNormal];
+    [_screenBtn setTitleColor:[UIColor colorWithRed:0.86f green:0.90f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
+    [_screenBtn addTarget:self action:@selector(onToggleScreenDash:) forControlEvents:UIControlEventTouchDown];
+    [_bottomBar addSubview:_screenBtn];
+
+    _dimmerView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    _dimmerView.backgroundColor = [UIColor blackColor];
+    _dimmerView.alpha = 0.0f;
+    _dimmerView.hidden = YES;
+    _dimmerView.userInteractionEnabled = NO;
+    _dimmerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:_dimmerView];
+    [_dimmerView release];
+
+    [self buildScreenDashboardInWidth:w height:h];
+    [self buildClockOverlayInWidth:w height:h];
+    [self rebuildPillButtons];
+    [self rebuildOpenDeckView];
+    [self rebuildMonitoringView];
+    [self startUSBServer];
+}
+
+// ---------------------------------------------------------------------------
+// OLED Clock / Now Playing Screensaver (#5)
+// ---------------------------------------------------------------------------
+- (void)buildClockOverlayInWidth:(CGFloat)w height:(CGFloat)h {
+    _clockOverlay = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    _clockOverlay.backgroundColor = [UIColor blackColor];
+    _clockOverlay.opaque = YES;
+    _clockOverlay.hidden = YES;
+    _clockOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    // Background dismiss button (so tapping media controls never closes the clock)
+    UIButton *dismissBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    dismissBtn.frame = CGRectMake(0, 0, w, h);
+    dismissBtn.backgroundColor = [UIColor blackColor];
+    [dismissBtn addTarget:self action:@selector(onCloseClockOverlay) forControlEvents:UIControlEventTouchUpInside];
+    [_clockOverlay addSubview:dismissBtn];
+
+    _bigClockLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, floorf(h * 0.13f), w, 130)];
+    _bigClockLabel.backgroundColor = [UIColor blackColor];
+    _bigClockLabel.opaque = YES;
+    _bigClockLabel.userInteractionEnabled = NO;
+    _bigClockLabel.textAlignment = UITextAlignmentCenter;
+    _bigClockLabel.font = [UIFont boldSystemFontOfSize:118.0f];
+    _bigClockLabel.textColor = [UIColor whiteColor];
+    _bigClockLabel.text = @"00:00";
+    [_clockOverlay addSubview:_bigClockLabel];
+    [_bigClockLabel release];
+
+    _bigDateLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, floorf(h * 0.13f) + 132, w, 34)];
+    _bigDateLabel.backgroundColor = [UIColor blackColor];
+    _bigDateLabel.opaque = YES;
+    _bigDateLabel.userInteractionEnabled = NO;
+    _bigDateLabel.textAlignment = UITextAlignmentCenter;
+    _bigDateLabel.font = [UIFont systemFontOfSize:22.0f];
+    _bigDateLabel.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.68f alpha:1.0f];
+    _bigDateLabel.text = @"";
+    [_clockOverlay addSubview:_bigDateLabel];
+    [_bigDateLabel release];
+
+    // Cider 4 Now Playing card + media controls at bottom center of OLED screen
+    CGFloat cardW = 580.0f;
+    CGFloat cardH = 192.0f;
+    UIView *npCard = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - cardW) / 2.0f), floorf(h * 0.52f), cardW, cardH)];
+    npCard.backgroundColor = [UIColor colorWithRed:0.06f green:0.065f blue:0.08f alpha:1.0f];
+    npCard.opaque = YES;
+    npCard.layer.cornerRadius = 20.0f;
+    npCard.layer.borderWidth = 1.0f;
+    npCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.17f blue:0.22f alpha:1.0f].CGColor;
+    [_clockOverlay addSubview:npCard];
+    [npCard release];
+
+    _npArtView = [[UIImageView alloc] initWithFrame:CGRectMake(14, 14, 102, 102)];
+    _npArtView.backgroundColor = [UIColor colorWithRed:0.11f green:0.12f blue:0.16f alpha:1.0f];
+    _npArtView.contentMode = UIViewContentModeScaleAspectFill;
+    _npArtView.layer.cornerRadius = 12.0f;
+    _npArtView.layer.masksToBounds = YES;
+    [npCard addSubview:_npArtView];
+    [_npArtView release];
+
+    _npTitleLabel = [[UILabel alloc] initWithFrame:CGRectMake(132, 26, cardW - 148, 34)];
+    _npTitleLabel.backgroundColor = [UIColor colorWithRed:0.06f green:0.065f blue:0.08f alpha:1.0f];
+    _npTitleLabel.opaque = YES;
+    _npTitleLabel.font = [UIFont boldSystemFontOfSize:22.0f];
+    _npTitleLabel.textColor = [UIColor whiteColor];
+    _npTitleLabel.text = @"Cider 4";
+    [npCard addSubview:_npTitleLabel];
+    [_npTitleLabel release];
+
+    _npArtistLabel = [[UILabel alloc] initWithFrame:CGRectMake(132, 64, cardW - 148, 28)];
+    _npArtistLabel.backgroundColor = [UIColor colorWithRed:0.06f green:0.065f blue:0.08f alpha:1.0f];
+    _npArtistLabel.opaque = YES;
+    _npArtistLabel.font = [UIFont systemFontOfSize:17.0f];
+    _npArtistLabel.textColor = [UIColor colorWithRed:0.62f green:0.67f blue:0.76f alpha:1.0f];
+    _npArtistLabel.text = @"En pause";
+    [npCard addSubview:_npArtistLabel];
+    [_npArtistLabel release];
+
+    // Media transport buttons: Previous | Play/Pause | Next
+    NSArray *mTitles = [NSArray arrayWithObjects:@"|<  Prec.", @"Play / Pause", @"Suiv.  >|", nil];
+    CGFloat btnGap = 12.0f;
+    CGFloat btnW = floorf((cardW - 28.0f - btnGap * 2.0f) / 3.0f);
+    CGFloat btnY = 130.0f;
+    for (int i = 0; i < 3; i++) {
+        UIButton *mb = [UIButton buttonWithType:UIButtonTypeCustom];
+        mb.frame = CGRectMake(14.0f + i * (btnW + btnGap), btnY, btnW, 48.0f);
+        mb.tag = i + 1; // 1=prev, 2=playpause, 3=next
+        mb.backgroundColor = (i == 1)
+            ? [UIColor colorWithRed:0.15f green:0.20f blue:0.30f alpha:1.0f]
+            : [UIColor colorWithRed:0.10f green:0.115f blue:0.15f alpha:1.0f];
+        mb.layer.cornerRadius = 12.0f;
+        mb.layer.borderWidth = 1.0f;
+        mb.layer.borderColor = (i == 1)
+            ? [UIColor colorWithRed:0.28f green:0.42f blue:0.65f alpha:1.0f].CGColor
+            : [UIColor colorWithRed:0.18f green:0.21f blue:0.27f alpha:1.0f].CGColor;
+        mb.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
+        [mb setTitle:[mTitles objectAtIndex:i] forState:UIControlStateNormal];
+        [mb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [mb setTitleColor:[UIColor colorWithRed:0.55f green:0.75f blue:1.0f alpha:1.0f] forState:UIControlStateHighlighted];
+        [mb addTarget:self action:@selector(onClockMediaTap:) forControlEvents:UIControlEventTouchUpInside];
+        [npCard addSubview:mb];
+    }
+
+    UILabel *hintLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, h - 38, w, 24)];
+    hintLbl.backgroundColor = [UIColor blackColor];
+    hintLbl.opaque = YES;
+    hintLbl.userInteractionEnabled = NO;
+    hintLbl.textAlignment = UITextAlignmentCenter;
+    hintLbl.font = [UIFont systemFontOfSize:12.0f];
+    hintLbl.textColor = [UIColor colorWithRed:0.32f green:0.35f blue:0.42f alpha:1.0f];
+    hintLbl.text = @"Touche l'ecran pour revenir au StreamDeck";
+    [_clockOverlay addSubview:hintLbl];
+    [hintLbl release];
+
+    [self.view addSubview:_clockOverlay];
+    [_clockOverlay release];
+
+    [self updateClockOverlayText];
+    [NSTimer scheduledTimerWithTimeInterval:5.0 target:self selector:@selector(updateClockOverlayText) userInfo:nil repeats:YES];
+}
+
+- (void)onClockMediaTap:(UIButton *)sender {
+    uint8_t cmd = (uint8_t)sender.tag;
+    [self sendFrameType:MSG_MEDIA_CMD payload:&cmd length:1];
+}
+
+- (void)updateClockOverlayText {
+    NSDate *now = [NSDate date];
+    NSDateFormatter *tf = [[NSDateFormatter alloc] init];
+    [tf setDateFormat:@"HH:mm"];
+    _bigClockLabel.text = [tf stringFromDate:now];
+    [tf setDateFormat:@"EEEE d MMMM"];
+    _bigDateLabel.text = [[tf stringFromDate:now] capitalizedString];
+    [tf release];
+}
+
+- (void)onBarVolDown { _isDraggingBarVol = YES; }
+- (void)onBarVolUp { _isDraggingBarVol = NO; }
+
+- (void)onBarVolChanged:(UISlider *)slider {
+    uint8_t v = (uint8_t)(slider.value + 0.5f);
+    _barVolLabel.text = [NSString stringWithFormat:@"%d%%", v];
+    [self sendFrameType:MSG_VOLUME_SET payload:&v length:1];
+}
+
+- (void)onBarMuteTap {
+    int8_t zero = 0;
+    [self sendFrameType:MSG_VOLUME payload:&zero length:1];
+}
+
+- (void)onOpenClockOverlay {
+    [self onCloseScreenDash];
+    [self updateClockOverlayText];
+    _clockOverlay.hidden = NO;
+}
+
+- (void)onCloseClockOverlay {
+    _clockOverlay.hidden = YES;
+}
+
+// ---------------------------------------------------------------------------
+// Mixeur View (Left: Per-App PipeWire + Shure MV6 | Right: Discord Voice Users)
+// ---------------------------------------------------------------------------
+- (void)buildMixerSkeletonInRect:(CGRect)area {
+    UIColor *panelBg = [UIColor colorWithRed:0.086f green:0.100f blue:0.132f alpha:1.0f];
+    CGFloat pad = 16.0f;
+    CGFloat gap = 16.0f;
+    CGFloat colW = floorf((area.size.width - pad * 2.0f - gap) / 2.0f);
+    CGFloat colH = area.size.height - pad * 2.0f;
+
+    // Left Column: Applications & Micro
+    UIView *leftBox = [[UIView alloc] initWithFrame:CGRectMake(pad, pad, colW, colH)];
+    leftBox.backgroundColor = panelBg;
+    leftBox.opaque = YES;
+    leftBox.layer.cornerRadius = 18.0f;
+    leftBox.layer.borderWidth = 1.0f;
+    leftBox.layer.borderColor = [UIColor colorWithRed:0.18f green:0.21f blue:0.28f alpha:1.0f].CGColor;
+    [_mixerView addSubview:leftBox];
+    [leftBox release];
+
+    UILabel *lTitle = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, colW - 32, 26)];
+    lTitle.backgroundColor = panelBg;
+    lTitle.opaque = YES;
+    lTitle.font = [UIFont boldSystemFontOfSize:15.0f];
+    lTitle.textColor = [UIColor whiteColor];
+    lTitle.text = @"Applications & Micro";
+    [leftBox addSubview:lTitle];
+    [lTitle release];
+
+    _appsScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 46, colW - 24, colH - 58)];
+    _appsScroll.backgroundColor = panelBg;
+    _appsScroll.opaque = YES;
+    [leftBox addSubview:_appsScroll];
+    [_appsScroll release];
+
+    // Right Column: Discord Voice Participants
+    UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(pad + colW + gap, pad, colW, colH)];
+    rightBox.backgroundColor = panelBg;
+    rightBox.opaque = YES;
+    rightBox.layer.cornerRadius = 18.0f;
+    rightBox.layer.borderWidth = 1.0f;
+    rightBox.layer.borderColor = [UIColor colorWithRed:0.28f green:0.24f blue:0.52f alpha:1.0f].CGColor;
+    [_mixerView addSubview:rightBox];
+    [rightBox release];
+
+    _discordHeaderLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, colW - 32, 26)];
+    _discordHeaderLbl.backgroundColor = panelBg;
+    _discordHeaderLbl.opaque = YES;
+    _discordHeaderLbl.font = [UIFont boldSystemFontOfSize:15.0f];
+    _discordHeaderLbl.textColor = [UIColor colorWithRed:0.72f green:0.65f blue:1.0f alpha:1.0f];
+    _discordHeaderLbl.text = @"Vocal Discord";
+    [rightBox addSubview:_discordHeaderLbl];
+    [_discordHeaderLbl release];
+
+    _discordScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 46, colW - 24, colH - 58)];
+    _discordScroll.backgroundColor = panelBg;
+    _discordScroll.opaque = YES;
+    [rightBox addSubview:_discordScroll];
+    [_discordScroll release];
+}
+
+- (void)rebuildMixerAppsUI {
+    if (_isDraggingMixerSlider) return;
+    for (UIView *v in [_appsScroll subviews]) [v removeFromSuperview];
+    CGFloat w = _appsScroll.bounds.size.width;
+    CGFloat y = 0;
+    CGFloat rowH = 74.0f;
+    UIColor *cardBg = [UIColor colorWithRed:0.125f green:0.145f blue:0.192f alpha:1.0f];
+
+    for (NSInteger i = 0; i < (NSInteger)[_mixerApps count]; i++) {
+        NSDictionary *app = [_mixerApps objectAtIndex:i];
+        NSString *name = [app objectForKey:@"name"] ?: @"App";
+        NSString *iconKey = [app objectForKey:@"iconKey"];
+        int vol = [[app objectForKey:@"volume"] intValue];
+        BOOL muted = [[app objectForKey:@"muted"] boolValue];
+
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
+        card.backgroundColor = cardBg;
+        card.opaque = YES;
+        card.layer.cornerRadius = 12.0f;
+
+        CGFloat nameX = 12.0f;
+        UIImage *appIcon = iconKey ? [_assetImages objectForKey:[@"appicon:" stringByAppendingString:iconKey]] : nil;
+        if (appIcon) {
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(10, 7, 24, 24)];
+            iv.backgroundColor = cardBg;
+            iv.contentMode = UIViewContentModeScaleAspectFit;
+            iv.layer.cornerRadius = 5.0f;
+            iv.layer.masksToBounds = YES;
+            iv.image = appIcon;
+            [card addSubview:iv];
+            [iv release];
+            nameX = 40.0f;
+        }
+
+        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(nameX, 8, w - 128 - nameX, 22)];
+        nLbl.backgroundColor = cardBg;
+        nLbl.opaque = YES;
+        nLbl.font = [UIFont boldSystemFontOfSize:14.0f];
+        nLbl.textColor = [UIColor whiteColor];
+        nLbl.text = name;
+        [card addSubview:nLbl];
+        [nLbl release];
+
+        UILabel *vLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 126, 8, 52, 22)];
+        vLbl.tag = 900;
+        vLbl.backgroundColor = cardBg;
+        vLbl.opaque = YES;
+        vLbl.textAlignment = UITextAlignmentRight;
+        vLbl.font = [UIFont boldSystemFontOfSize:13.0f];
+        vLbl.textColor = [UIColor colorWithRed:0.45f green:0.78f blue:1.0f alpha:1.0f];
+        vLbl.text = muted ? @"MUTE" : [NSString stringWithFormat:@"%d%%", vol];
+        [card addSubview:vLbl];
+        [vLbl release];
+
+        UIButton *mBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        mBtn.frame = CGRectMake(w - 66, 6, 56, 26);
+        mBtn.tag = i;
+        mBtn.layer.cornerRadius = 7.0f;
+        mBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+        mBtn.backgroundColor = muted
+            ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
+            : [UIColor colorWithRed:0.20f green:0.24f blue:0.32f alpha:1.0f];
+        [mBtn setTitle:(muted ? @"OFF" : @"MUTE") forState:UIControlStateNormal];
+        [mBtn addTarget:self action:@selector(onAppMuteTap:) forControlEvents:UIControlEventTouchDown];
+        [card addSubview:mBtn];
+
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(12, 38, w - 24, 28)];
+        sl.tag = i;
+        sl.minimumValue = 0.0f;
+        sl.maximumValue = 150.0f;
+        sl.value = (float)vol;
+        sl.continuous = YES;
+        [sl addTarget:self action:@selector(onMixerSliderDown) forControlEvents:UIControlEventTouchDown];
+        [sl addTarget:self action:@selector(onAppSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        [sl addTarget:self action:@selector(onMixerSliderUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [card addSubview:sl];
+        [sl release];
+
+        [_appsScroll addSubview:card];
+        [card release];
+        y += rowH + 10.0f;
+    }
+    _appsScroll.contentSize = CGSizeMake(w, MAX(y, _appsScroll.bounds.size.height));
+}
+
+- (void)rebuildDiscordVoiceUI {
+    if (_isDraggingMixerSlider) return;
+    for (UIView *v in [_discordScroll subviews]) [v removeFromSuperview];
+    CGFloat w = _discordScroll.bounds.size.width;
+    NSString *ch = [_discordVoice objectForKey:@"channel"];
+    NSArray *users = [_discordVoice objectForKey:@"users"];
+
+    if ([ch isKindOfClass:[NSString class]] && [ch length] > 0) {
+        _discordHeaderLbl.text = [NSString stringWithFormat:@"Vocal Discord — %@", ch];
+    } else {
+        _discordHeaderLbl.text = @"Vocal Discord";
+    }
+
+    if (![users isKindOfClass:[NSArray class]] || [users count] == 0) {
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(10, 40, w - 20, 60)];
+        empty.backgroundColor = _discordScroll.backgroundColor;
+        empty.opaque = YES;
+        empty.numberOfLines = 2;
+        empty.textAlignment = UITextAlignmentCenter;
+        empty.font = [UIFont systemFontOfSize:14.0f];
+        empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
+        empty.text = ([ch length] > 0)
+            ? @"Tu es seul dans le salon vocal"
+            : @"Rejoins un salon vocal Discord\npour regler le volume de chaque personne";
+        [_discordScroll addSubview:empty];
+        [empty release];
+        _discordScroll.contentSize = CGSizeMake(w, _discordScroll.bounds.size.height);
+        return;
+    }
+
+    CGFloat y = 0;
+    CGFloat rowH = 74.0f;
+    UIColor *cardBg = [UIColor colorWithRed:0.135f green:0.135f blue:0.215f alpha:1.0f];
+
+    for (NSInteger i = 0; i < (NSInteger)[users count]; i++) {
+        NSDictionary *u = [users objectAtIndex:i];
+        NSString *name = [u objectForKey:@"name"] ?: @"User";
+        int vol = [[u objectForKey:@"volume"] intValue];
+        BOOL muted = [[u objectForKey:@"mute"] boolValue];
+
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
+        card.backgroundColor = cardBg;
+        card.opaque = YES;
+        card.layer.cornerRadius = 12.0f;
+
+        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, w - 140, 22)];
+        nLbl.backgroundColor = cardBg;
+        nLbl.opaque = YES;
+        nLbl.font = [UIFont boldSystemFontOfSize:14.0f];
+        nLbl.textColor = [UIColor whiteColor];
+        nLbl.text = name;
+        [card addSubview:nLbl];
+        [nLbl release];
+
+        UILabel *vLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 126, 8, 52, 22)];
+        vLbl.tag = 900;
+        vLbl.backgroundColor = cardBg;
+        vLbl.opaque = YES;
+        vLbl.textAlignment = UITextAlignmentRight;
+        vLbl.font = [UIFont boldSystemFontOfSize:13.0f];
+        vLbl.textColor = [UIColor colorWithRed:0.75f green:0.65f blue:1.0f alpha:1.0f];
+        vLbl.text = muted ? @"MUTE" : [NSString stringWithFormat:@"%d%%", vol];
+        [card addSubview:vLbl];
+        [vLbl release];
+
+        UIButton *mBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        mBtn.frame = CGRectMake(w - 66, 6, 56, 26);
+        mBtn.tag = i;
+        mBtn.layer.cornerRadius = 7.0f;
+        mBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+        mBtn.backgroundColor = muted
+            ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
+            : [UIColor colorWithRed:0.25f green:0.23f blue:0.40f alpha:1.0f];
+        [mBtn setTitle:(muted ? @"OFF" : @"MUTE") forState:UIControlStateNormal];
+        [mBtn addTarget:self action:@selector(onDiscordUserMuteTap:) forControlEvents:UIControlEventTouchDown];
+        [card addSubview:mBtn];
+
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(12, 38, w - 24, 28)];
+        sl.tag = i;
+        sl.minimumValue = 0.0f;
+        sl.maximumValue = 200.0f;
+        sl.value = (float)vol;
+        sl.continuous = YES;
+        [sl addTarget:self action:@selector(onMixerSliderDown) forControlEvents:UIControlEventTouchDown];
+        [sl addTarget:self action:@selector(onDiscordUserSliderChanged:) forControlEvents:UIControlEventValueChanged];
+        [sl addTarget:self action:@selector(onMixerSliderUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+        [card addSubview:sl];
+        [sl release];
+
+        [_discordScroll addSubview:card];
+        [card release];
+        y += rowH + 10.0f;
+    }
+    _discordScroll.contentSize = CGSizeMake(w, MAX(y, _discordScroll.bounds.size.height));
+}
+
+- (void)onMixerSliderDown { _isDraggingMixerSlider = YES; }
+- (void)onMixerSliderUp { _isDraggingMixerSlider = NO; }
+
+- (void)onAppSliderChanged:(UISlider *)slider {
+    if (slider.tag >= (NSInteger)[_mixerApps count]) return;
+    NSDictionary *app = [_mixerApps objectAtIndex:slider.tag];
+    uint32_t appId = (uint32_t)[[app objectForKey:@"id"] unsignedLongValue];
+    uint8_t v = (uint8_t)(slider.value + 0.5f);
+    UILabel *vLbl = (UILabel *)[slider.superview viewWithTag:900];
+    if (vLbl) vLbl.text = [NSString stringWithFormat:@"%d%%", v];
+    uint8_t payload[6];
+    uint32_t nid = htonl(appId);
+    memcpy(payload, &nid, 4);
+    payload[4] = v;
+    payload[5] = 0;
+    [self sendFrameType:MSG_APP_VOL payload:payload length:6];
+}
+
+- (void)onAppMuteTap:(UIButton *)sender {
+    if (sender.tag >= (NSInteger)[_mixerApps count]) return;
+    NSDictionary *app = [_mixerApps objectAtIndex:sender.tag];
+    uint32_t appId = (uint32_t)[[app objectForKey:@"id"] unsignedLongValue];
+    uint8_t payload[6];
+    uint32_t nid = htonl(appId);
+    memcpy(payload, &nid, 4);
+    payload[4] = 0;
+    payload[5] = 1;
+    [self sendFrameType:MSG_APP_VOL payload:payload length:6];
+}
+
+- (void)onDiscordUserSliderChanged:(UISlider *)slider {
+    NSArray *users = [_discordVoice objectForKey:@"users"];
+    if (![users isKindOfClass:[NSArray class]] || slider.tag >= (NSInteger)[users count]) return;
+    NSDictionary *u = [users objectAtIndex:slider.tag];
+    NSString *uid = [u objectForKey:@"id"];
+    if (![uid isKindOfClass:[NSString class]]) return;
+    uint8_t v = (uint8_t)(slider.value + 0.5f);
+    UILabel *vLbl = (UILabel *)[slider.superview viewWithTag:900];
+    if (vLbl) vLbl.text = [NSString stringWithFormat:@"%d%%", v];
+    NSData *uidData = [uid dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *pl = [NSMutableData dataWithCapacity:2 + [uidData length]];
+    uint8_t hdr[2] = { v, 0 };
+    [pl appendBytes:hdr length:2];
+    [pl appendData:uidData];
+    [self sendFrameType:MSG_DISCORD_VOL payload:[pl bytes] length:(uint32_t)[pl length]];
+}
+
+- (void)onDiscordUserMuteTap:(UIButton *)sender {
+    NSArray *users = [_discordVoice objectForKey:@"users"];
+    if (![users isKindOfClass:[NSArray class]] || sender.tag >= (NSInteger)[users count]) return;
+    NSDictionary *u = [users objectAtIndex:sender.tag];
+    NSString *uid = [u objectForKey:@"id"];
+    if (![uid isKindOfClass:[NSString class]]) return;
+    NSData *uidData = [uid dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *pl = [NSMutableData dataWithCapacity:2 + [uidData length]];
+    uint8_t hdr[2] = { 0, 1 };
+    [pl appendBytes:hdr length:2];
+    [pl appendData:uidData];
+    [self sendFrameType:MSG_DISCORD_VOL payload:[pl bytes] length:(uint32_t)[pl length]];
+}
+
+// ---------------------------------------------------------------------------
+// Pre-built Floating Control Dashboard
+// - Luminosite Ecrans PC (Tous les ecrans DDC/CI)
+// - Luminosite iPad (retroeclairage materiel UIScreen)
+// - Input Source (Ecran Principal SKP 27" uniquement)
+// - Sortie Son PC (PipeWire dynamic sinks)
+// ---------------------------------------------------------------------------
+- (void)buildScreenDashboardInWidth:(CGFloat)w height:(CGFloat)h {
+    _screenBackdrop = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h - 62.0f)];
+    _screenBackdrop.backgroundColor = [UIColor colorWithRed:0.0f green:0.0f blue:0.0f alpha:0.55f];
+    _screenBackdrop.hidden = YES;
+    _screenBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    UITapGestureRecognizer *tapOut = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(onCloseScreenDash)];
+    [_screenBackdrop addGestureRecognizer:tapOut];
+    [tapOut release];
+    [self.view insertSubview:_screenBackdrop belowSubview:_dimmerView];
+    [_screenBackdrop release];
+
+    CGFloat pw = 420.0f;
+    CGFloat ph = h - 40.0f - 72.0f;
+    UIColor *panelBg = [UIColor colorWithRed:0.095f green:0.110f blue:0.145f alpha:1.0f];
+    _screenPanel = [[UIView alloc] initWithFrame:CGRectMake(w - pw - 14.0f, 40.0f, pw, ph)];
+    _screenPanel.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleHeight;
+    _screenPanel.backgroundColor = panelBg;
+    _screenPanel.opaque = YES;
+    _screenPanel.hidden = YES;
+    _screenPanel.layer.cornerRadius = 20.0f;
+    _screenPanel.layer.borderWidth = 1.5f;
+    _screenPanel.layer.borderColor = [UIColor colorWithRed:0.22f green:0.26f blue:0.35f alpha:1.0f].CGColor;
+    [self.view insertSubview:_screenPanel belowSubview:_dimmerView];
+    [_screenPanel release];
+
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(20, 12, 300, 26)];
+    titleLbl.backgroundColor = panelBg;
+    titleLbl.opaque = YES;
+    titleLbl.font = [UIFont boldSystemFontOfSize:16.0f];
+    titleLbl.textColor = [UIColor whiteColor];
+    titleLbl.text = @"Centre de Controle";
+    [_screenPanel addSubview:titleLbl];
+    [titleLbl release];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    closeBtn.frame = CGRectMake(pw - 44, 10, 32, 32);
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.25f alpha:1.0f];
+    closeBtn.layer.cornerRadius = 16.0f;
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [closeBtn setTitle:@"X" forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(onCloseScreenDash) forControlEvents:UIControlEventTouchDown];
+    [_screenPanel addSubview:closeBtn];
+
+    // 1. PC Monitors Brightness (ALL screens)
+    UILabel *bTitle = [[UILabel alloc] initWithFrame:CGRectMake(20, 48, 280, 20)];
+    bTitle.backgroundColor = panelBg;
+    bTitle.opaque = YES;
+    bTitle.font = [UIFont boldSystemFontOfSize:13.0f];
+    bTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
+    bTitle.text = @"Luminosite Ecrans PC (Tous)";
+    [_screenPanel addSubview:bTitle];
+    [bTitle release];
+
+    _brightValLabel = [[UILabel alloc] initWithFrame:CGRectMake(pw - 90, 48, 70, 20)];
+    _brightValLabel.backgroundColor = panelBg;
+    _brightValLabel.opaque = YES;
+    _brightValLabel.textAlignment = UITextAlignmentRight;
+    _brightValLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    _brightValLabel.textColor = [UIColor colorWithRed:0.95f green:0.75f blue:0.25f alpha:1.0f];
+    _brightValLabel.text = @"100%";
+    [_screenPanel addSubview:_brightValLabel];
+    [_brightValLabel release];
+
+    _brightSlider = [[UISlider alloc] initWithFrame:CGRectMake(20, 72, pw - 40, 28)];
+    _brightSlider.minimumValue = 0.0f;
+    _brightSlider.maximumValue = 100.0f;
+    _brightSlider.value = 100.0f;
+    _brightSlider.continuous = YES;
+    [_brightSlider addTarget:self action:@selector(onBrightSliderChanged:) forControlEvents:UIControlEventValueChanged];
+    [_screenPanel addSubview:_brightSlider];
+    [_brightSlider release];
+
+    int presets[5] = { 10, 35, 60, 80, 100 };
+    CGFloat preW = floorf((pw - 40.0f - 32.0f) / 5.0f);
+    for (int i = 0; i < 5; i++) {
+        UIButton *pb = [UIButton buttonWithType:UIButtonTypeCustom];
+        pb.frame = CGRectMake(20 + i * (preW + 8), 106, preW, 30);
+        pb.tag = presets[i];
+        pb.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.24f alpha:1.0f];
+        pb.layer.cornerRadius = 8.0f;
+        pb.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+        [pb setTitle:[NSString stringWithFormat:@"%d%%", presets[i]] forState:UIControlStateNormal];
+        [pb addTarget:self action:@selector(onBrightPresetTap:) forControlEvents:UIControlEventTouchDown];
+        [_screenPanel addSubview:pb];
+    }
+
+    // 2. iPad Hardware Brightness
+    UILabel *ipTitle = [[UILabel alloc] initWithFrame:CGRectMake(20, 150, 220, 20)];
+    ipTitle.backgroundColor = panelBg;
+    ipTitle.opaque = YES;
+    ipTitle.font = [UIFont boldSystemFontOfSize:13.0f];
+    ipTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
+    ipTitle.text = @"Luminosite iPad";
+    [_screenPanel addSubview:ipTitle];
+    [ipTitle release];
+
+    float initIpadB = [[UIScreen mainScreen] brightness];
+    if (initIpadB < 0.05f) initIpadB = 0.8f;
+    _ipadBrightValLabel = [[UILabel alloc] initWithFrame:CGRectMake(pw - 90, 150, 70, 20)];
+    _ipadBrightValLabel.backgroundColor = panelBg;
+    _ipadBrightValLabel.opaque = YES;
+    _ipadBrightValLabel.textAlignment = UITextAlignmentRight;
+    _ipadBrightValLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    _ipadBrightValLabel.textColor = [UIColor colorWithRed:0.35f green:0.72f blue:1.0f alpha:1.0f];
+    _ipadBrightValLabel.text = [NSString stringWithFormat:@"%d%%", (int)(initIpadB * 100.0f + 0.5f)];
+    [_screenPanel addSubview:_ipadBrightValLabel];
+    [_ipadBrightValLabel release];
+
+    _ipadBrightSlider = [[UISlider alloc] initWithFrame:CGRectMake(20, 174, pw - 40, 28)];
+    _ipadBrightSlider.minimumValue = 0.05f;
+    _ipadBrightSlider.maximumValue = 1.0f;
+    _ipadBrightSlider.value = initIpadB;
+    _ipadBrightSlider.continuous = YES;
+    [_ipadBrightSlider addTarget:self action:@selector(onIpadBrightChanged:) forControlEvents:UIControlEventValueChanged];
+    [_screenPanel addSubview:_ipadBrightSlider];
+    [_ipadBrightSlider release];
+
+    // 3. Input Source — Main Monitor ONLY (SKP 27", bus 6)
+    UILabel *inTitle = [[UILabel alloc] initWithFrame:CGRectMake(20, 214, 320, 20)];
+    inTitle.backgroundColor = panelBg;
+    inTitle.opaque = YES;
+    inTitle.font = [UIFont boldSystemFontOfSize:13.0f];
+    inTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
+    inTitle.text = @"Input Source — Ecran Principal";
+    [_screenPanel addSubview:inTitle];
+    [inTitle release];
+
+    NSArray *inNames = [NSArray arrayWithObjects:@"DisplayPort 1", @"DisplayPort 2", @"HDMI 1", nil];
+    int inCodes[3] = { 0x0f, 0x10, 0x11 };
+    CGFloat bw = floorf((pw - 40.0f - 20.0f) / 3.0f);
+    for (int i = 0; i < 3; i++) {
+        UIButton *ib = [UIButton buttonWithType:UIButtonTypeCustom];
+        ib.frame = CGRectMake(20 + i * (bw + 10.0f), 240, bw, 42.0f);
+        ib.tag = inCodes[i];
+        ib.backgroundColor = [UIColor colorWithRed:0.16f green:0.20f blue:0.28f alpha:1.0f];
+        ib.layer.cornerRadius = 10.0f;
+        ib.layer.borderWidth = 1.0f;
+        ib.layer.borderColor = [UIColor colorWithRed:0.28f green:0.35f blue:0.48f alpha:1.0f].CGColor;
+        ib.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+        [ib setTitle:[inNames objectAtIndex:i] forState:UIControlStateNormal];
+        [ib addTarget:self action:@selector(onInputSourceTap:) forControlEvents:UIControlEventTouchDown];
+        [_screenPanel addSubview:ib];
+    }
+
+    // 4. PC Audio Output Selector (PipeWire Sinks)
+    UILabel *auTitle = [[UILabel alloc] initWithFrame:CGRectMake(20, 296, 260, 20)];
+    auTitle.backgroundColor = panelBg;
+    auTitle.opaque = YES;
+    auTitle.font = [UIFont boldSystemFontOfSize:13.0f];
+    auTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
+    auTitle.text = @"Sortie Son PC";
+    [_screenPanel addSubview:auTitle];
+    [auTitle release];
+
+    _sinksContainer = [[UIView alloc] initWithFrame:CGRectMake(20, 322, pw - 40, ph - 338)];
+    _sinksContainer.backgroundColor = panelBg;
+    _sinksContainer.opaque = YES;
+    [_screenPanel addSubview:_sinksContainer];
+    [_sinksContainer release];
+}
+
+- (void)rebuildAudioSinksUI {
+    for (UIView *v in [_sinksContainer subviews]) [v removeFromSuperview];
+    if (![_audioSinks isKindOfClass:[NSArray class]] || [_audioSinks count] == 0) return;
+
+    NSInteger count = MIN((NSInteger)[_audioSinks count], 6);
+    CGFloat cw = _sinksContainer.bounds.size.width;
+    CGFloat gap = 10.0f;
+    CGFloat bh = 44.0f;
+
+    for (NSInteger i = 0; i < count; i++) {
+        NSDictionary *sk = [_audioSinks objectAtIndex:i];
+        NSString *lbl = [sk objectForKey:@"label"] ?: [sk objectForKey:@"name"] ?: @"Audio";
+        BOOL active = [[sk objectForKey:@"active"] boolValue];
+
+        UIButton *sb = [UIButton buttonWithType:UIButtonTypeCustom];
+        sb.frame = CGRectMake(0, i * (bh + gap), cw, bh);
+        sb.tag = i;
+        sb.layer.cornerRadius = 10.0f;
+        sb.layer.borderWidth = 1.0f;
+        sb.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+        sb.titleLabel.lineBreakMode = UILineBreakModeTailTruncation;
+        sb.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
+        [sb setTitle:lbl forState:UIControlStateNormal];
+        if (active) {
+            sb.backgroundColor = [UIColor colorWithRed:0.14f green:0.53f blue:0.25f alpha:1.0f];
+            sb.layer.borderColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f].CGColor;
+        } else {
+            sb.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.24f alpha:1.0f];
+            sb.layer.borderColor = [UIColor colorWithRed:0.24f green:0.29f blue:0.38f alpha:1.0f].CGColor;
+        }
+        [sb addTarget:self action:@selector(onAudioSinkTap:) forControlEvents:UIControlEventTouchDown];
+        [_sinksContainer addSubview:sb];
+    }
+}
+
+- (void)onToggleScreenDash:(UIButton *)sender {
+    BOOL show = _screenPanel.hidden;
+    if (show) {
+        float b = [[UIScreen mainScreen] brightness];
+        if (b >= 0.05f) {
+            _ipadBrightSlider.value = b;
+            _ipadBrightValLabel.text = [NSString stringWithFormat:@"%d%%", (int)(b * 100.0f + 0.5f)];
+        }
+    }
+    _screenBackdrop.hidden = !show;
+    _screenPanel.hidden = !show;
+    _screenBtn.backgroundColor = show
+        ? [UIColor colorWithRed:0.18f green:0.44f blue:0.93f alpha:1.0f]
+        : [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+}
+
+- (void)onCloseScreenDash {
+    _screenBackdrop.hidden = YES;
+    _screenPanel.hidden = YES;
+    _screenBtn.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+}
+
+- (void)sendAllMonitorsBrightness:(int)val {
+    if (val < 0) val = 0;
+    if (val > 100) val = 100;
+    _pcBrightness = val;
+    _brightValLabel.text = [NSString stringWithFormat:@"%d%%", val];
+    // bus 0 = ALL PC monitors simultaneously!
+    uint8_t payload[3] = { 0, 0x10, (uint8_t)val };
+    [self sendFrameType:MSG_MONITOR payload:payload length:3];
+}
+
+- (void)onBrightSliderChanged:(UISlider *)slider {
+    int val = (int)(slider.value + 0.5f);
+    if (val != _pcBrightness) {
+        [self sendAllMonitorsBrightness:val];
+    }
+}
+
+- (void)onBrightPresetTap:(UIButton *)sender {
+    int val = (int)sender.tag;
+    _brightSlider.value = (float)val;
+    [self sendAllMonitorsBrightness:val];
+}
+
+- (void)onIpadBrightChanged:(UISlider *)slider {
+    float v = slider.value;
+    [[UIScreen mainScreen] setBrightness:v];
+    _ipadBrightValLabel.text = [NSString stringWithFormat:@"%d%%", (int)(v * 100.0f + 0.5f)];
+}
+
+- (void)onInputSourceTap:(UIButton *)sender {
+    sender.backgroundColor = [UIColor colorWithRed:0.18f green:0.44f blue:0.93f alpha:1.0f];
+    // Main monitor SKP 27" = bus 6
+    uint8_t payload[3] = { 6, 0x60, (uint8_t)sender.tag };
+    [self sendFrameType:MSG_MONITOR payload:payload length:3];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        sender.backgroundColor = [UIColor colorWithRed:0.16f green:0.20f blue:0.28f alpha:1.0f];
+    });
+}
+
+- (void)onAudioSinkTap:(UIButton *)sender {
+    if (![_audioSinks isKindOfClass:[NSArray class]] || sender.tag >= (NSInteger)[_audioSinks count]) return;
+    NSDictionary *sk = [_audioSinks objectAtIndex:sender.tag];
+    NSString *name = [sk objectForKey:@"name"];
+    if (![name isKindOfClass:[NSString class]] || [name length] == 0) return;
+    NSData *utf8 = [name dataUsingEncoding:NSUTF8StringEncoding];
+    [self sendFrameType:MSG_AUDIO_SINK payload:[utf8 bytes] length:(uint32_t)[utf8 length]];
+}
+
+// ---------------------------------------------------------------------------
+// Outgoing USB Frame Sender (lock-protected, <1ms)
+// ---------------------------------------------------------------------------
+- (void)sendFrameType:(uint8_t)type payload:(const void *)data length:(uint32_t)len {
+    pthread_mutex_lock(&_sockMutex);
+    int fd = _clientSock;
+    if (fd >= 0) {
+        uint8_t hdr[5];
+        hdr[0] = type;
+        uint32_t nlen = htonl(len);
+        memcpy(hdr + 1, &nlen, 4);
+        ssize_t r1 = send(fd, hdr, 5, 0);
+        if (r1 == 5 && len > 0 && data != NULL) {
+            send(fd, data, len, 0);
+        }
+    }
+    pthread_mutex_unlock(&_sockMutex);
+}
+
+// ---------------------------------------------------------------------------
+// Bottom Flat Pill Slider (zero view rebuild on switch!)
+// ---------------------------------------------------------------------------
+static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
+    typedef CFTypeRef (*CopyInfoFn)(void);
+    typedef CFArrayRef (*CopyListFn)(CFTypeRef);
+    typedef CFDictionaryRef (*GetDescFn)(CFTypeRef, CFTypeRef);
+
+    static void *iokit = NULL;
+    static CopyInfoFn fnCopyInfo = NULL;
+    static CopyListFn fnCopyList = NULL;
+    static GetDescFn fnGetDesc = NULL;
+    if (!iokit) {
+        iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+        if (iokit) {
+            fnCopyInfo = (CopyInfoFn)dlsym(iokit, "IOPSCopyPowerSourcesInfo");
+            fnCopyList = (CopyListFn)dlsym(iokit, "IOPSCopyPowerSourcesList");
+            fnGetDesc = (GetDescFn)dlsym(iokit, "IOPSGetPowerSourceDescription");
+        }
+    }
+    if (!fnCopyInfo || !fnCopyList || !fnGetDesc) return NO;
+
+    CFTypeRef blob = fnCopyInfo();
+    if (!blob) return NO;
+    CFArrayRef list = fnCopyList(blob);
+    BOOL ok = NO;
+    if (list && CFArrayGetCount(list) > 0) {
+        CFDictionaryRef desc = fnGetDesc(blob, CFArrayGetValueAtIndex(list, 0));
+        if (desc) {
+            NSDictionary *d = (NSDictionary *)desc;
+            NSNumber *cur = [d objectForKey:@"Current Capacity"];
+            NSNumber *max = [d objectForKey:@"Max Capacity"];
+            if (cur && max && [max intValue] > 0) {
+                int p = (int)roundf(([cur floatValue] * 100.0f) / [max floatValue]);
+                if (p < 0) p = 0;
+                if (p > 100) p = 100;
+                *outPct = p;
+                NSNumber *chg = [d objectForKey:@"Is Charging"];
+                NSString *state = [d objectForKey:@"Power Source State"];
+                *outCharging = ([chg boolValue] || [state isEqualToString:@"AC Power"]);
+                ok = YES;
+            }
+        }
+    }
+    if (list) CFRelease(list);
+    CFRelease(blob);
+    return ok;
+}
+
+- (void)updateBatteryUI {
+    int pct = -1;
+    BOOL charging = NO;
+    if (!readExactIOKitBattery(&pct, &charging)) {
+        UIDevice *dev = [UIDevice currentDevice];
+        float lvl = [dev batteryLevel];
+        UIDeviceBatteryState st = [dev batteryState];
+        if (lvl < 0.0f) {
+            _battLabel.text = @"USB";
+            _battLabel.textColor = [UIColor colorWithRed:0.78f green:0.82f blue:0.88f alpha:1.0f];
+            _battFill.frame = CGRectMake(2.5f, 2.5f, 23.0f, 10.0f);
+            _battFill.backgroundColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f];
+            return;
+        }
+        pct = (int)(lvl * 100.0f + 0.5f);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        charging = (st == UIDeviceBatteryStateCharging || st == UIDeviceBatteryStateFull);
+    }
+
+    _battLabel.text = [NSString stringWithFormat:@"%d%%", pct];
+    _battLabel.textColor = charging
+        ? [UIColor colorWithRed:0.35f green:0.88f blue:0.52f alpha:1.0f]
+        : [UIColor colorWithRed:0.78f green:0.82f blue:0.88f alpha:1.0f];
+
+    CGFloat fillW = MAX(2.0f, floorf(23.0f * ((float)pct / 100.0f)));
+    _battFill.frame = CGRectMake(2.5f, 2.5f, fillW, 10.0f);
+    if (charging) {
+        _battFill.backgroundColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f];
+    } else if (pct <= 20) {
+        _battFill.backgroundColor = [UIColor colorWithRed:0.90f green:0.26f blue:0.25f alpha:1.0f];
+    } else if (pct <= 40) {
+        _battFill.backgroundColor = [UIColor colorWithRed:0.95f green:0.65f blue:0.25f alpha:1.0f];
+    } else {
+        _battFill.backgroundColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f];
+    }
+}
+
+- (void)updateStatusText {
+    NSString *tr = (_transportName && [_transportName length] > 0) ? _transportName : @"USB";
+    if (!_usbConnected) {
+        _statusLabel.text = @"Attente PC...";
+        _statusDot.backgroundColor = [UIColor colorWithRed:0.95f green:0.65f blue:0.25f alpha:1.0f];
+    } else if (_odConnected) {
+        _statusLabel.text = [NSString stringWithFormat:@"%@ + OpenDeck", tr];
+        _statusDot.backgroundColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f];
+    } else {
+        _statusLabel.text = [NSString stringWithFormat:@"%@ Connecte", tr];
+        _statusDot.backgroundColor = [UIColor colorWithRed:0.35f green:0.68f blue:1.0f alpha:1.0f];
+    }
+}
+
+- (void)applyBrightness {
+    NSInteger b = _brightness;
+    if (b < 15) b = 15;
+    if (b > 100) b = 100;
+    if (b >= 99) {
+        _dimmerView.hidden = YES;
+    } else {
+        _dimmerView.hidden = NO;
+        _dimmerView.alpha = (100.0f - (float)b) / 100.0f;
+    }
+}
+
+- (void)rebuildPillButtons {
+    for (UIButton *b in _pillButtons) [b removeFromSuperview];
+    [_pillButtons removeAllObjects];
+
+    NSArray *titles = [NSArray arrayWithObjects:@"OpenDeck", @"Monitoring", @"Mixeur", nil];
+    NSInteger count = 3;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat segW = 130.0f;
+    CGFloat trackW = MIN(w - 280.0f, segW * count + 6.0f);
+    CGFloat itemW = (trackW - 6.0f) / (CGFloat)count;
+    _pillTrack.frame = CGRectMake(w - trackW - 142.0f, 8, trackW, 42.0f);
+
+    for (NSInteger s = 0; s < count; s++) {
+        UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+        btn.frame = CGRectMake(3.0f + s * itemW, 3.0f, itemW, 36.0f);
+        btn.tag = s;
+        btn.backgroundColor = [UIColor clearColor];
+        btn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+        [btn setTitle:[titles objectAtIndex:s] forState:UIControlStateNormal];
+        [btn addTarget:self action:@selector(onTabTap:) forControlEvents:UIControlEventTouchDown];
+        [_pillTrack addSubview:btn];
+        [_pillButtons addObject:btn];
+    }
+    [self updatePillSelectionAnimated:NO];
+}
+
+- (void)updatePillSelectionAnimated:(BOOL)animated {
+    NSInteger count = (NSInteger)[_pillButtons count];
+    if (count == 0) return;
+    CGFloat itemW = (_pillTrack.bounds.size.width - 6.0f) / (CGFloat)count;
+    UIColor *inactiveCol = [UIColor colorWithRed:0.62f green:0.67f blue:0.76f alpha:1.0f];
+
+    for (NSInteger s = 0; s < count; s++) {
+        UIButton *btn = [_pillButtons objectAtIndex:s];
+        BOOL active = (_activeTab == s);
+        [btn setTitleColor:(active ? [UIColor whiteColor] : inactiveCol) forState:UIControlStateNormal];
+    }
+
+    CGRect targetThumb = CGRectMake(3.0f + _activeTab * itemW, 3.0f, itemW, 36.0f);
+    UIColor *thumbColor = [UIColor colorWithRed:0.43f green:0.25f blue:0.79f alpha:1.0f];
+    if (_activeTab == 1) thumbColor = [UIColor colorWithRed:0.18f green:0.44f blue:0.93f alpha:1.0f];
+    else if (_activeTab == 2) thumbColor = [UIColor colorWithRed:0.14f green:0.58f blue:0.35f alpha:1.0f];
+
+    // Instant 0ms view switch (all 3 views are pre-built!)
+    _openDeckView.hidden = (_activeTab != 0);
+    _monitoringView.hidden = (_activeTab != 1);
+    _mixerView.hidden = (_activeTab != 2);
+
+    if (animated) {
+        [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            _pillThumb.frame = targetThumb;
+            _pillThumb.backgroundColor = thumbColor;
+        } completion:nil];
+    } else {
+        _pillThumb.frame = targetThumb;
+        _pillThumb.backgroundColor = thumbColor;
+    }
+}
+
+- (void)onPillSwipe:(UISwipeGestureRecognizer *)gr {
+    if (gr.direction == UISwipeGestureRecognizerDirectionRight && _activeTab < 2) {
+        _activeTab++;
+        [self updatePillSelectionAnimated:YES];
+    } else if (gr.direction == UISwipeGestureRecognizerDirectionLeft && _activeTab > 0) {
+        _activeTab--;
+        [self updatePillSelectionAnimated:YES];
+    }
+}
+
+- (void)onTabTap:(UIButton *)sender {
+    if (_activeTab == sender.tag) return;
+    _activeTab = sender.tag;
+    [self updatePillSelectionAnimated:YES];
+}
+
+// ---------------------------------------------------------------------------
+// Pre-built OpenDeck Grid (built once, zero masksToBounds offscreen overhead!)
+// ---------------------------------------------------------------------------
+- (void)rebuildOpenDeckView {
+    for (UIView *v in [_openDeckView subviews]) [v removeFromSuperview];
+    [_odButtons removeAllObjects];
+
+    CGRect area = _openDeckView.bounds;
+    NSInteger rows = MAX(1, _odRows);
+    NSInteger cols = MAX(1, _odCols);
+    CGFloat gap = 16.0f;
+    CGFloat pad = 18.0f;
+    CGFloat availW = area.size.width - pad * 2.0f;
+    CGFloat availH = area.size.height - pad * 2.0f;
+
+    CGFloat keyW = floorf((availW - gap * (cols - 1)) / cols);
+    CGFloat keyH = floorf((availH - gap * (rows - 1)) / rows);
+    CGFloat keySize = MIN(MIN(keyW, keyH), 180.0f);
+    _odKeySize = keySize;
+
+    CGFloat totalW = cols * keySize + (cols - 1) * gap;
+    CGFloat totalH = rows * keySize + (rows - 1) * gap;
+    CGFloat startX = floorf((area.size.width - totalW) / 2.0f);
+    CGFloat startY = floorf((area.size.height - totalH) / 2.0f);
+
+    NSInteger pos = 0;
+    for (NSInteger r = 0; r < rows; r++) {
+        for (NSInteger c = 0; c < cols; c++) {
+            CGRect f = CGRectMake(startX + c * (keySize + gap),
+                                  startY + r * (keySize + gap),
+                                  keySize, keySize);
+            UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+            btn.frame = f;
+            btn.tag = pos;
+            btn.layer.cornerRadius = 18.0f;
+            btn.layer.borderWidth = 2.0f;
+            // masksToBounds = NO avoids 15 offscreen GPU passes per frame on PowerVR SGX535!
+            btn.layer.masksToBounds = NO;
+            btn.adjustsImageWhenHighlighted = NO;
+
+            UIImage *img = [_odImages objectForKey:[NSNumber numberWithInteger:pos]];
+            if (img) {
+                [btn setImage:img forState:UIControlStateNormal];
+                btn.backgroundColor = [UIColor colorWithRed:0.043f green:0.051f blue:0.071f alpha:1.0f];
+                btn.layer.borderColor = [UIColor colorWithRed:0.15f green:0.17f blue:0.22f alpha:1.0f].CGColor;
+            } else {
+                btn.backgroundColor = [UIColor colorWithRed:0.067f green:0.078f blue:0.110f alpha:1.0f];
+                btn.layer.borderColor = [UIColor colorWithRed:0.12f green:0.14f blue:0.19f alpha:1.0f].CGColor;
+            }
+
+            [btn addTarget:self action:@selector(onODKeyDown:) forControlEvents:UIControlEventTouchDown];
+            [btn addTarget:self action:@selector(onODKeyUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+
+            [_openDeckView addSubview:btn];
+            [_odButtons setObject:btn forKey:[NSNumber numberWithInteger:pos]];
+            pos++;
+        }
+    }
+}
+
+- (void)onODKeyDown:(UIButton *)sender {
+    sender.layer.borderColor = [UIColor colorWithRed:0.35f green:0.65f blue:1.0f alpha:1.0f].CGColor;
+    sender.layer.borderWidth = 3.0f;
+    uint8_t pos = (uint8_t)sender.tag;
+    [self sendFrameType:MSG_OD_KEY_DOWN payload:&pos length:1];
+}
+
+- (void)onODKeyUp:(UIButton *)sender {
+    BOOL hasImg = ([sender imageForState:UIControlStateNormal] != nil);
+    sender.layer.borderWidth = 2.0f;
+    sender.layer.borderColor = hasImg
+        ? [UIColor colorWithRed:0.15f green:0.17f blue:0.22f alpha:1.0f].CGColor
+        : [UIColor colorWithRed:0.12f green:0.14f blue:0.19f alpha:1.0f].CGColor;
+    uint8_t pos = (uint8_t)sender.tag;
+    [self sendFrameType:MSG_OD_KEY_UP payload:&pos length:1];
+}
+
+// ---------------------------------------------------------------------------
+// Pre-built Monitoring / Custom Page Grid (built once, opaque labels!)
+// ---------------------------------------------------------------------------
+- (void)rebuildMonitoringView {
+    for (UIView *v in [_monitoringView subviews]) [v removeFromSuperview];
+    [_widgetLabels removeAllObjects];
+    [_widgetSubLabels removeAllObjects];
+    [_widgetGraphs removeAllObjects];
+
+    NSArray *pages = [_config objectForKey:@"pages"];
+    if (![pages isKindOfClass:[NSArray class]] || [pages count] == 0) return;
+    if (_currentPage >= (NSInteger)[pages count]) _currentPage = 0;
+
+    CGRect area = _monitoringView.bounds;
+    NSDictionary *page = [pages objectAtIndex:_currentPage];
+    NSInteger cols = [[page objectForKey:@"cols"] integerValue];
+    NSInteger rows = [[page objectForKey:@"rows"] integerValue];
+    if (cols <= 0) cols = 4;
+    if (rows <= 0) rows = 2;
+
+    NSArray *buttons = [page objectForKey:@"buttons"];
+    CGFloat gap = 14.0f;
+    CGFloat pad = 16.0f;
+    CGFloat cellW = floorf((area.size.width - pad * 2.0f - gap * (cols - 1)) / cols);
+    CGFloat cellH = floorf((area.size.height - pad * 2.0f - gap * (rows - 1)) / rows);
+
+    NSInteger idx = 0;
+    for (NSInteger r = 0; r < rows; r++) {
+        for (NSInteger c = 0; c < cols; c++) {
+            CGRect f = CGRectMake(pad + c * (cellW + gap),
+                                  pad + r * (cellH + gap),
+                                  cellW, cellH);
+            id rawBtn = (idx < (NSInteger)[buttons count]) ? [buttons objectAtIndex:idx] : nil;
+            NSDictionary *b = [rawBtn isKindOfClass:[NSDictionary class]] ? rawBtn : nil;
+
+            if (!b) {
+                UIView *empty = [[UIView alloc] initWithFrame:f];
+                empty.backgroundColor = [UIColor colorWithRed:0.08f green:0.09f blue:0.12f alpha:1.0f];
+                empty.layer.cornerRadius = 16.0f;
+                empty.layer.borderWidth = 1.0f;
+                empty.layer.borderColor = [UIColor colorWithRed:0.13f green:0.15f blue:0.20f alpha:1.0f].CGColor;
+                [_monitoringView addSubview:empty];
+                [empty release];
+                idx++;
+                continue;
+            }
+
+            NSString *stateKey = [NSString stringWithFormat:@"%d:%d", (int)_currentPage, (int)idx];
+            BOOL isToggled = [[_toggleStates objectForKey:stateKey] boolValue];
+            NSDictionary *stateOn = [[b objectForKey:@"toggle"] boolValue] && isToggled ? [b objectForKey:@"stateOn"] : nil;
+            NSDictionary *active = [stateOn isKindOfClass:[NSDictionary class]] ? stateOn : b;
+
+            UIButton *tile = [UIButton buttonWithType:UIButtonTypeCustom];
+            tile.frame = f;
+            tile.tag = idx;
+            tile.layer.cornerRadius = 16.0f;
+            tile.layer.borderWidth = 2.0f;
+
+            UIColor *bg = colorFromHex([active objectForKey:@"color"] ?: [b objectForKey:@"color"],
+                                       [UIColor colorWithRed:0.086f green:0.106f blue:0.133f alpha:1.0f]);
+            UIColor *bd = colorFromHex([active objectForKey:@"borderColor"] ?: [b objectForKey:@"borderColor"] ?: [active objectForKey:@"color"] ?: [b objectForKey:@"color"],
+                                       [UIColor colorWithRed:0.20f green:0.23f blue:0.29f alpha:1.0f]);
+            UIColor *fg = colorFromHex([active objectForKey:@"textColor"] ?: [b objectForKey:@"textColor"],
+                                       [UIColor whiteColor]);
+            tile.backgroundColor = bg;
+            tile.layer.borderColor = bd.CGColor;
+
+            NSString *widgetKey = [b objectForKey:@"widget"];
+            NSString *subWidgetKey = [b objectForKey:@"subWidget"];
+            NSString *graphWidgetKey = [b objectForKey:@"graphWidget"];
+            BOOL isVol = ([widgetKey isKindOfClass:[NSString class]] && [widgetKey isEqualToString:@"volume"]);
+            BOOL hasGraph = ([widgetKey isKindOfClass:[NSString class]] && !isVol && ![widgetKey isEqualToString:@"clock"]);
+
+            NSString *iconTxt = [active objectForKey:@"icon"] ?: [b objectForKey:@"icon"] ?: @"";
+            if ([widgetKey isKindOfClass:[NSString class]] && [widgetKey length] > 0) {
+                NSString *wVal = [_widgets objectForKey:widgetKey];
+                iconTxt = wVal ? wVal : @"--";
+            }
+            NSString *labelTxt = [active objectForKey:@"label"] ?: [b objectForKey:@"label"] ?: @"";
+            NSString *subTxt = [b objectForKey:@"subtitle"] ?: @"";
+            if ([subWidgetKey isKindOfClass:[NSString class]] && [subWidgetKey length] > 0) {
+                NSString *sw = [_widgets objectForKey:subWidgetKey];
+                if (sw) subTxt = sw;
+            }
+
+            // Dense top header + big value + live sparkline filling bottom half (zero wasted space!)
+            UILabel *nameLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, cellW - 28, 20)];
+            nameLbl.backgroundColor = bg;
+            nameLbl.opaque = YES;
+            nameLbl.textAlignment = UITextAlignmentLeft;
+            nameLbl.font = [UIFont boldSystemFontOfSize:13.0f];
+            nameLbl.textColor = [UIColor colorWithRed:0.62f green:0.67f blue:0.76f alpha:1.0f];
+            nameLbl.text = [labelTxt uppercaseString];
+            nameLbl.userInteractionEnabled = NO;
+            [tile addSubview:nameLbl];
+            [nameLbl release];
+
+            UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, cellW - 28, 20)];
+            subLbl.backgroundColor = [UIColor clearColor];
+            subLbl.textAlignment = UITextAlignmentRight;
+            subLbl.font = [UIFont boldSystemFontOfSize:12.0f];
+            subLbl.textColor = bd;
+            subLbl.text = subTxt;
+            subLbl.userInteractionEnabled = NO;
+            [tile addSubview:subLbl];
+            if ([subWidgetKey isKindOfClass:[NSString class]] && [subWidgetKey length] > 0) {
+                [_widgetSubLabels setObject:subLbl forKey:[NSNumber numberWithInteger:idx]];
+            }
+            [subLbl release];
+
+            UILabel *iconLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 36, cellW - 28, 44)];
+            iconLbl.backgroundColor = bg;
+            iconLbl.opaque = YES;
+            iconLbl.textAlignment = UITextAlignmentLeft;
+            iconLbl.font = [UIFont boldSystemFontOfSize:34.0f];
+            iconLbl.adjustsFontSizeToFitWidth = YES;
+            iconLbl.minimumFontSize = 18.0f;
+            iconLbl.textColor = fg;
+            iconLbl.text = iconTxt;
+            iconLbl.userInteractionEnabled = NO;
+            [tile addSubview:iconLbl];
+            if ([widgetKey isKindOfClass:[NSString class]] && [widgetKey length] > 0) {
+                [_widgetLabels setObject:iconLbl forKey:[NSNumber numberWithInteger:idx]];
+            }
+            [iconLbl release];
+
+            if (hasGraph) {
+                CGFloat gy = 88.0f;
+                CGFloat gh = MAX(60.0f, cellH - gy - 12.0f);
+                SparklineView *sv = [[SparklineView alloc] initWithFrame:CGRectMake(10, gy, cellW - 20, gh)
+                                                                   color:bd
+                                                                 bgColor:bg];
+                NSString *gSrc = ([graphWidgetKey isKindOfClass:[NSString class]] && [_widgets objectForKey:graphWidgetKey])
+                    ? [_widgets objectForKey:graphWidgetKey]
+                    : iconTxt;
+                float initP = parseWidgetPercent(gSrc);
+                if (initP >= 0.0f) [sv pushValue:initP];
+                [tile addSubview:sv];
+                [_widgetGraphs setObject:sv forKey:[NSNumber numberWithInteger:idx]];
+                [sv release];
+            }
+
+            [tile addTarget:self action:@selector(onCustomBtnTap:) forControlEvents:UIControlEventTouchDown];
+
+            if (isVol) {
+                CGFloat btnW = floorf((cellW - 24.0f) / 2.0f);
+                CGFloat btnH = 44.0f;
+                CGFloat btnY = cellH - btnH - 10.0f;
+                UIColor *vBg = [UIColor colorWithRed:0.16f green:0.20f blue:0.26f alpha:1.0f];
+
+                UIButton *vMinus = [UIButton buttonWithType:UIButtonTypeCustom];
+                vMinus.frame = CGRectMake(10, btnY, btnW, btnH);
+                vMinus.tag = -2;
+                vMinus.backgroundColor = vBg;
+                vMinus.layer.cornerRadius = 10.0f;
+                vMinus.layer.borderWidth = 1.0f;
+                vMinus.layer.borderColor = [UIColor colorWithRed:0.30f green:0.35f blue:0.44f alpha:1.0f].CGColor;
+                vMinus.titleLabel.font = [UIFont boldSystemFontOfSize:26.0f];
+                [vMinus setTitle:@"-" forState:UIControlStateNormal];
+                [vMinus addTarget:self action:@selector(onVolumeBtnDown:) forControlEvents:UIControlEventTouchDown];
+                [vMinus addTarget:self action:@selector(onVolumeBtnUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+                [tile addSubview:vMinus];
+
+                UIButton *vPlus = [UIButton buttonWithType:UIButtonTypeCustom];
+                vPlus.frame = CGRectMake(cellW - btnW - 10, btnY, btnW, btnH);
+                vPlus.tag = 2;
+                vPlus.backgroundColor = vBg;
+                vPlus.layer.cornerRadius = 10.0f;
+                vPlus.layer.borderWidth = 1.0f;
+                vPlus.layer.borderColor = [UIColor colorWithRed:0.30f green:0.35f blue:0.44f alpha:1.0f].CGColor;
+                vPlus.titleLabel.font = [UIFont boldSystemFontOfSize:26.0f];
+                [vPlus setTitle:@"+" forState:UIControlStateNormal];
+                [vPlus addTarget:self action:@selector(onVolumeBtnDown:) forControlEvents:UIControlEventTouchDown];
+                [vPlus addTarget:self action:@selector(onVolumeBtnUp:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+                [tile addSubview:vPlus];
+            }
+
+            [_monitoringView addSubview:tile];
+            idx++;
+        }
+    }
+}
+
+- (void)onCustomBtnTap:(UIButton *)sender {
+    uint8_t payload[2] = { (uint8_t)_currentPage, (uint8_t)sender.tag };
+    [self sendFrameType:MSG_TRIGGER payload:payload length:2];
+}
+
+- (void)stopVolumeRepeat {
+    if (_volRepeatTimer) {
+        [_volRepeatTimer invalidate];
+        [_volRepeatTimer release];
+        _volRepeatTimer = nil;
+    }
+    _volRepeatStarted = NO;
+}
+
+- (void)onVolumeRepeatTick:(NSTimer *)timer {
+    if (!_volRepeatStarted) {
+        _volRepeatStarted = YES;
+        [_volRepeatTimer invalidate];
+        [_volRepeatTimer release];
+        _volRepeatTimer = [[NSTimer scheduledTimerWithTimeInterval:0.09
+                                                            target:self
+                                                          selector:@selector(onVolumeRepeatTick:)
+                                                          userInfo:nil
+                                                           repeats:YES] retain];
+    }
+    int8_t delta = _volRepeatDelta;
+    [self sendFrameType:MSG_VOLUME payload:&delta length:1];
+}
+
+- (void)onVolumeBtnDown:(UIButton *)sender {
+    [self stopVolumeRepeat];
+    sender.backgroundColor = [UIColor colorWithRed:0.94f green:0.53f blue:0.24f alpha:1.0f];
+    _volRepeatDelta = (int8_t)sender.tag;
+    _volRepeatStarted = NO;
+    // Instant single-tap step (+/-2%)
+    int8_t delta = _volRepeatDelta;
+    [self sendFrameType:MSG_VOLUME payload:&delta length:1];
+    // After 0.28s hold, start continuous ramping every 0.09s
+    _volRepeatTimer = [[NSTimer scheduledTimerWithTimeInterval:0.28
+                                                        target:self
+                                                      selector:@selector(onVolumeRepeatTick:)
+                                                      userInfo:nil
+                                                       repeats:NO] retain];
+}
+
+- (void)onVolumeBtnUp:(UIButton *)sender {
+    sender.backgroundColor = [UIColor colorWithRed:0.16f green:0.20f blue:0.26f alpha:1.0f];
+    [self stopVolumeRepeat];
+}
+
+// ---------------------------------------------------------------------------
+// Incoming Frame Handlers
+// ---------------------------------------------------------------------------
+- (void)handleIncomingConfig:(NSDictionary *)parsed {
+    [_config release];
+    _config = [parsed retain];
+    NSDictionary *od = [_config objectForKey:@"opendeck"];
+    BOOL odSizeChanged = NO;
+    if ([od isKindOfClass:[NSDictionary class]]) {
+        NSInteger r = [[od objectForKey:@"rows"] integerValue];
+        NSInteger c = [[od objectForKey:@"columns"] integerValue];
+        if (r > 0 && r != _odRows) { _odRows = r; odSizeChanged = YES; }
+        if (c > 0 && c != _odCols) { _odCols = c; odSizeChanged = YES; }
+    }
+    [self rebuildPillButtons];
+    if (odSizeChanged) [self rebuildOpenDeckView];
+    [self rebuildMonitoringView];
+}
+
+- (void)handleIncomingWidgets:(NSDictionary *)parsed {
+    NSDictionary *w = [parsed objectForKey:@"widgets"];
+    if ([w isKindOfClass:[NSDictionary class]]) {
+        [_widgets release];
+        _widgets = [w retain];
+    }
+    NSArray *sinks = [parsed objectForKey:@"audioSinks"];
+    if ([sinks isKindOfClass:[NSArray class]] && ![sinks isEqualToArray:_audioSinks]) {
+        [_audioSinks release];
+        _audioSinks = [sinks retain];
+        [self rebuildAudioSinksUI];
+    }
+    NSArray *mApps = [parsed objectForKey:@"mixerApps"];
+    if ([mApps isKindOfClass:[NSArray class]] && ![mApps isEqualToArray:_mixerApps]) {
+        [_mixerApps release];
+        _mixerApps = [mApps retain];
+        [self rebuildMixerAppsUI];
+    }
+    NSDictionary *dv = [parsed objectForKey:@"discordVoice"];
+    if ([dv isKindOfClass:[NSDictionary class]] && ![dv isEqualToDictionary:_discordVoice]) {
+        [_discordVoice release];
+        _discordVoice = [dv retain];
+        [self rebuildDiscordVoiceUI];
+    }
+    NSDictionary *np = [parsed objectForKey:@"nowPlaying"];
+    if ([np isKindOfClass:[NSDictionary class]] && ![np isEqualToDictionary:_nowPlaying]) {
+        [_nowPlaying release];
+        _nowPlaying = [np retain];
+        NSString *t = [np objectForKey:@"title"];
+        NSString *a = [np objectForKey:@"artist"];
+        _npTitleLabel.text = ([t isKindOfClass:[NSString class]] && [t length] > 0) ? t : @"Cider 4";
+        _npArtistLabel.text = ([a isKindOfClass:[NSString class]] && [a length] > 0) ? a : @"En pause";
+    }
+    NSDictionary *ts = [parsed objectForKey:@"toggleStates"];
+    BOOL toggleChanged = (ts && ![ts isEqualToDictionary:_toggleStates]);
+    if ([ts isKindOfClass:[NSDictionary class]]) {
+        [_toggleStates release];
+        _toggleStates = [ts retain];
+    }
+    BOOL newOd = [[parsed objectForKey:@"opendeckConnected"] boolValue];
+    NSString *newTr = [parsed objectForKey:@"transport"];
+    BOOL statusDirty = (newOd != _odConnected);
+    if ([newTr isKindOfClass:[NSString class]] && [newTr length] > 0 && ![newTr isEqualToString:_transportName]) {
+        [_transportName release];
+        _transportName = [newTr retain];
+        statusDirty = YES;
+    }
+    if (statusDirty) {
+        _odConnected = newOd;
+        [self updateStatusText];
+    }
+
+    // Update bottom-bar PC Volume slider & mute button
+    NSString *volStr = [_widgets objectForKey:@"volume"];
+    if ([volStr isKindOfClass:[NSString class]] && [volStr length] > 0) {
+        BOOL muted = [volStr isEqualToString:@"MUTE"];
+        _barMuteBtn.backgroundColor = muted
+            ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
+            : [UIColor colorWithRed:0.18f green:0.21f blue:0.28f alpha:1.0f];
+        [_barMuteBtn setTitle:(muted ? @"OFF" : @"SON") forState:UIControlStateNormal];
+        if (!_isDraggingBarVol) {
+            _barVolLabel.text = volStr;
+            if (!muted) {
+                float vp = [volStr floatValue];
+                if (vp >= 0.0f && vp <= 100.0f) _barVolSlider.value = vp;
+            }
+        }
+    }
+
+    if (toggleChanged) {
+        [self rebuildMonitoringView];
+    } else {
+        NSArray *pages = [_config objectForKey:@"pages"];
+        if (_currentPage < (NSInteger)[pages count]) {
+            NSArray *buttons = [[pages objectAtIndex:_currentPage] objectForKey:@"buttons"];
+            for (NSNumber *k in _widgetLabels) {
+                NSInteger idx = [k integerValue];
+                if (idx < (NSInteger)[buttons count]) {
+                    NSDictionary *b = [buttons objectAtIndex:idx];
+                    NSString *wk = [b isKindOfClass:[NSDictionary class]] ? [b objectForKey:@"widget"] : nil;
+                    NSString *swk = [b isKindOfClass:[NSDictionary class]] ? [b objectForKey:@"subWidget"] : nil;
+                    NSString *gwk = [b isKindOfClass:[NSDictionary class]] ? [b objectForKey:@"graphWidget"] : nil;
+                    NSString *val = wk ? [_widgets objectForKey:wk] : nil;
+                    if (val) {
+                        UILabel *lbl = [_widgetLabels objectForKey:k];
+                        if (![lbl.text isEqualToString:val]) lbl.text = val;
+                        SparklineView *sv = [_widgetGraphs objectForKey:k];
+                        if (sv) {
+                            NSString *gSrc = (gwk && [_widgets objectForKey:gwk]) ? [_widgets objectForKey:gwk] : val;
+                            float pct = parseWidgetPercent(gSrc);
+                            if (pct >= 0.0f) [sv pushValue:pct];
+                        }
+                    }
+                    if (swk) {
+                        NSString *sval = [_widgets objectForKey:swk];
+                        UILabel *slbl = [_widgetSubLabels objectForKey:k];
+                        if (sval && slbl && ![slbl.text isEqualToString:sval]) slbl.text = sval;
+                    }
+                }
+            }
+        }
+    }
+}
+
+- (void)applyDecodedODImage:(UIImage *)img forPos:(NSInteger)pos {
+    NSNumber *key = [NSNumber numberWithInteger:pos];
+    if (img) {
+        [_odImages setObject:img forKey:key];
+    } else {
+        [_odImages removeObjectForKey:key];
+    }
+    UIButton *btn = [_odButtons objectForKey:key];
+    if (btn) {
+        [btn setImage:img forState:UIControlStateNormal];
+        btn.backgroundColor = img
+            ? [UIColor colorWithRed:0.043f green:0.051f blue:0.071f alpha:1.0f]
+            : [UIColor colorWithRed:0.067f green:0.078f blue:0.110f alpha:1.0f];
+        btn.layer.borderColor = img
+            ? [UIColor colorWithRed:0.15f green:0.17f blue:0.22f alpha:1.0f].CGColor
+            : [UIColor colorWithRed:0.12f green:0.14f blue:0.19f alpha:1.0f].CGColor;
+        [btn setNeedsDisplay];
+        if (btn.imageView) [btn.imageView setNeedsDisplay];
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Background POSIX TCP Server (USB usbmuxd connects to 127.0.0.1:8766)
+// Decodes JSON and UIImage OFF the main thread for locked 60 FPS!
+// ---------------------------------------------------------------------------
+static int recv_exact(int fd, void *buf, size_t n) {
+    uint8_t *p = (uint8_t *)buf;
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = recv(fd, p + got, n - got, 0);
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+- (void)cancelDisconnectSleepTimer {
+    if (_disconnectSleepTimer) {
+        [_disconnectSleepTimer invalidate];
+        [_disconnectSleepTimer release];
+        _disconnectSleepTimer = nil;
+    }
+}
+
+- (void)scheduleDisconnectSleepTimer {
+    [self cancelDisconnectSleepTimer];
+    _disconnectSleepTimer = [[NSTimer scheduledTimerWithTimeInterval:10.0
+                                                              target:self
+                                                            selector:@selector(onDisconnectSleepTimeout)
+                                                            userInfo:nil
+                                                             repeats:NO] retain];
+}
+
+- (void)onDisconnectSleepTimeout {
+    [self cancelDisconnectSleepTimer];
+    if (!_usbConnected) {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFSTR("com.ipad.streamdeck.sleep"),
+            NULL, NULL, TRUE);
+        // Quit the app cleanly before SpringBoard locks so Lock Screen NEVER overlaps!
+        exit(0);
+    }
+}
+
+- (void)usbServerThread {
+    NSAutoreleasePool *outerPool = [[NSAutoreleasePool alloc] init];
+    while (1) {
+        int srv = socket(AF_INET, SOCK_STREAM, 0);
+        if (srv < 0) {
+            sleep(1);
+            continue;
+        }
+        int yes = 1;
+        setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#ifdef SO_REUSEPORT
+        setsockopt(srv, SOL_SOCKET, SO_REUSEPORT, &yes, sizeof(yes));
+#endif
+
+        struct sockaddr_in addr;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(USB_LISTEN_PORT);
+        addr.sin_addr.s_addr = htonl(INADDR_ANY);
+
+        if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0 || listen(srv, 4) < 0) {
+            close(srv);
+            sleep(1);
+            continue;
+        }
+
+        while (1) {
+            int cli = accept(srv, NULL, NULL);
+            if (cli < 0) {
+                usleep(200000);
+                break;
+            }
+            int nodelay = 1;
+            setsockopt(cli, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+            pthread_mutex_lock(&_sockMutex);
+            if (_clientSock >= 0) close(_clientSock);
+            _clientSock = cli;
+            pthread_mutex_unlock(&_sockMutex);
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                _usbConnected = YES;
+                [self cancelDisconnectSleepTimer];
+                [self updateStatusText];
+            });
+
+            while (1) {
+                uint8_t hdr[5];
+                if (recv_exact(cli, hdr, 5) < 0) break;
+                uint8_t mtype = hdr[0];
+                uint32_t nlen = 0;
+                memcpy(&nlen, hdr + 1, 4);
+                uint32_t len = ntohl(nlen);
+                if (len > 4 * 1024 * 1024) break;
+
+                NSAutoreleasePool *framePool = [[NSAutoreleasePool alloc] init];
+                NSMutableData *buf = [NSMutableData dataWithLength:len];
+                if (len > 0 && recv_exact(cli, [buf mutableBytes], len) < 0) {
+                    [framePool release];
+                    break;
+                }
+
+                if (mtype == MSG_CONFIG) {
+                    id parsed = [NSJSONSerialization JSONObjectWithData:buf options:0 error:nil];
+                    if ([parsed isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *retained = [parsed retain];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self handleIncomingConfig:retained];
+                            [retained release];
+                        });
+                    }
+                } else if (mtype == MSG_WIDGETS) {
+                    id parsed = [NSJSONSerialization JSONObjectWithData:buf options:0 error:nil];
+                    if ([parsed isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *retained = [parsed retain];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self handleIncomingWidgets:retained];
+                            [retained release];
+                        });
+                    }
+                } else if (mtype == MSG_OD_IMG && len >= 1) {
+                    const uint8_t *bytes = (const uint8_t *)[buf bytes];
+                    NSInteger pos = bytes[0];
+                    if (len > 1) {
+                        NSData *imgData = [buf subdataWithRange:NSMakeRange(1, len - 1)];
+                        UIImage *raw = [UIImage imageWithData:imgData];
+                        if (raw) {
+                            UIImage *rounded = [makeRoundedKeyImage(raw, _odKeySize, 16.0f) retain];
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [self applyDecodedODImage:rounded forPos:pos];
+                                [rounded release];
+                            });
+                        }
+                    } else {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self applyDecodedODImage:nil forPos:pos];
+                        });
+                    }
+                } else if (mtype == MSG_ASSET_IMG && len >= 3) {
+                    const uint8_t *bytes = (const uint8_t *)[buf bytes];
+                    uint16_t nameLen = ((uint16_t)bytes[0] << 8) | (uint16_t)bytes[1];
+                    if ((uint32_t)(2 + nameLen) < len) {
+                        NSString *assetName = [[NSString alloc] initWithBytes:bytes + 2 length:nameLen encoding:NSUTF8StringEncoding];
+                        NSData *imgData = [buf subdataWithRange:NSMakeRange(2 + nameLen, len - 2 - nameLen)];
+                        UIImage *img = [[UIImage imageWithData:imgData] retain];
+                        if (assetName && img) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                [_assetImages setObject:img forKey:assetName];
+                                if ([assetName hasPrefix:@"appicon:"]) {
+                                    [self rebuildMixerAppsUI];
+                                }
+                                [assetName release];
+                                [img release];
+                            });
+                        } else {
+                            [assetName release];
+                            [img release];
+                        }
+                    }
+                } else if (mtype == MSG_OD_CLEAR) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [_odImages removeAllObjects];
+                        [self rebuildOpenDeckView];
+                    });
+                } else if (mtype == MSG_ARTWORK && len > 0) {
+                    UIImage *art = [[UIImage imageWithData:buf] retain];
+                    if (art) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [_npArtwork release];
+                            _npArtwork = [art retain];
+                            _npArtView.image = art;
+                            [art release];
+                        });
+                    }
+                }
+                [framePool release];
+            }
+
+            pthread_mutex_lock(&_sockMutex);
+            if (_clientSock == cli) _clientSock = -1;
+            pthread_mutex_unlock(&_sockMutex);
+            close(cli);
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                _usbConnected = NO;
+                _odConnected = NO;
+                [self updateStatusText];
+                [self scheduleDisconnectSleepTimer];
+            });
+        }
+        close(srv);
+    }
+    [outerPool release];
+}
+
+- (void)startUSBServer {
+    [self performSelectorInBackground:@selector(usbServerThread) withObject:nil];
+}
+
+@end
+
+// ---------------------------------------------------------------------------
+// AppDelegate & iOS 5.1 LC_UNIXTHREAD Entry Point
+// ---------------------------------------------------------------------------
+@interface DeckAppDelegate : NSObject <UIApplicationDelegate> {
+    UIWindow *_window;
+    DeckViewController *_vc;
+}
+@end
+
+@implementation DeckAppDelegate
+
+- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+    [application setStatusBarHidden:YES];
+    [application setIdleTimerDisabled:YES];
+
+    _window = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+    _vc = [[DeckViewController alloc] init];
+    _window.rootViewController = _vc;
+    [_window makeKeyAndVisible];
+    return YES;
+}
+
+- (void)dealloc {
+    [_vc release];
+    [_window release];
+    [super dealloc];
+}
+
+@end
+
+int main(int argc, char *argv[]) {
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    int ret = UIApplicationMain(argc, argv, nil, @"DeckAppDelegate");
+    [pool release];
+    return ret;
+}
+
+// Real iOS 5.1 ARMv7 LC_UNIXTHREAD startup (passes kernel argc/argv to main)
+__attribute__((naked, used))
+void start(void) {
+    __asm__ volatile(
+        "ldr r0, [sp]\n"
+        "add r1, sp, #4\n"
+        "mov r2, sp\n"
+        "bic r2, r2, #7\n"
+        "mov sp, r2\n"
+        "bl _main\n"
+        "bl _exit\n"
+    );
+}

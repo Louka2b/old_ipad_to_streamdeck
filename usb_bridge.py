@@ -1,0 +1,403 @@
+"""
+Native USB 2.0 usbmuxd bridge for the iPad 1 Objective-C Stream Deck app.
+- Talks directly to /var/run/usbmuxd (pure Python stdlib, zero external deps).
+- Auto-detects plugged-in iPad and connects to port 8766 on the iPad over USB.
+- Binary length-prefixed frame protocol (<1ms latency, zero Wi-Fi needed).
+"""
+
+import json
+import os
+import plistlib
+import socket
+import struct
+import threading
+import time
+
+USBMUXD_PATH = "/var/run/usbmuxd"
+IPAD_USB_PORT = 8766
+WIFI_IP_FILE = os.path.expanduser("~/.config/ipad-streamdeck/wifi_ip")
+
+
+def get_ipad_wifi_ip():
+    env_ip = os.environ.get("IPAD_WIFI_IP", "").strip()
+    if env_ip:
+        return env_ip
+    try:
+        if os.path.isfile(WIFI_IP_FILE):
+            with open(WIFI_IP_FILE, "r", encoding="utf-8") as f:
+                ip = f.read().strip()
+                if ip:
+                    return ip
+    except Exception:
+        pass
+    return ""
+
+
+IPAD_WIFI_IP = get_ipad_wifi_ip()
+
+# Frame types PC -> iPad
+MSG_CONFIG = 0x01
+MSG_WIDGETS = 0x02
+MSG_OD_IMG = 0x03
+MSG_OD_CLEAR = 0x04
+MSG_ASSET_IMG = 0x05
+MSG_ARTWORK = 0x06
+
+# Frame types iPad -> PC
+MSG_OD_KEY_DOWN = 0x10
+MSG_OD_KEY_UP = 0x11
+MSG_TRIGGER = 0x12
+MSG_VOLUME = 0x13
+MSG_PING = 0x14
+MSG_MONITOR = 0x15
+MSG_AUDIO_SINK = 0x16
+MSG_APP_VOL = 0x17
+MSG_DISCORD_VOL = 0x18
+MSG_VOLUME_SET = 0x19
+MSG_MEDIA_CMD = 0x1A
+
+
+def _usbmux_send(sock, msg_dict, tag=1):
+    payload = plistlib.dumps(msg_dict)
+    hdr = struct.pack("<IIII", 16 + len(payload), 1, 8, tag)
+    sock.sendall(hdr + payload)
+
+
+def _usbmux_recv(sock):
+    hdr = b""
+    while len(hdr) < 16:
+        chunk = sock.recv(16 - len(hdr))
+        if not chunk:
+            raise ConnectionError("usbmuxd closed")
+        hdr += chunk
+    length = struct.unpack("<IIII", hdr)[0]
+    body = b""
+    while len(body) < length - 16:
+        chunk = sock.recv(length - 16 - len(body))
+        if not chunk:
+            raise ConnectionError("usbmuxd body closed")
+        body += chunk
+    return plistlib.loads(body)
+
+
+def usbmux_list_devices():
+    if not os.path.exists(USBMUXD_PATH):
+        return []
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(3.0)
+    try:
+        s.connect(USBMUXD_PATH)
+        _usbmux_send(s, {
+            "MessageType": "ListDevices",
+            "ClientVersionString": "ipad-streamdeck",
+            "ProgName": "ipad-streamdeck",
+        })
+        resp = _usbmux_recv(s)
+        return resp.get("DeviceList", [])
+    finally:
+        s.close()
+
+
+def usbmux_connect(device_id, port):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(4.0)
+    s.connect(USBMUXD_PATH)
+    # usbmuxd expects port in network byte order (htons)
+    port_nbo = socket.htons(port)
+    _usbmux_send(s, {
+        "MessageType": "Connect",
+        "ClientVersionString": "ipad-streamdeck",
+        "ProgName": "ipad-streamdeck",
+        "DeviceID": int(device_id),
+        "PortNumber": int(port_nbo),
+    })
+    resp = _usbmux_recv(s)
+    if resp.get("MessageType") == "Result" and resp.get("Number", -1) == 0:
+        s.settimeout(None)
+        return s
+    s.close()
+    raise ConnectionError("usbmuxd connect failed: " + str(resp))
+
+
+class USBDeckBridge:
+    def __init__(self, callbacks):
+        """
+        callbacks dict:
+          get_config() -> dict
+          get_widgets_payload() -> dict
+          get_opendeck_images() -> dict[str, (bytes, ctype)]
+          get_asset_bytes(rel_path) -> bytes | None
+          on_od_key(event_name, pos)
+          on_trigger(page_idx, btn_idx)
+          on_volume(delta)
+        """
+        self.cb = callbacks
+        self.sock = None
+        self.send_lock = threading.Lock()
+        self.connected = False
+        self.device_serial = None
+        self._sent_app_icons = set()
+        self._running = True
+
+    def start(self):
+        threading.Thread(target=self._connect_loop, daemon=True).start()
+        threading.Thread(target=self._widget_push_loop, daemon=True).start()
+
+    def send_frame(self, msg_type, payload=b""):
+        with self.send_lock:
+            if not self.sock:
+                return False
+            try:
+                hdr = struct.pack(">BI", msg_type, len(payload))
+                self.sock.sendall(hdr + payload)
+                return True
+            except Exception:
+                self._drop_connection()
+                return False
+
+    def push_config(self):
+        if not self.connected:
+            return
+        cfg = self.cb["get_config"]()
+        self.send_frame(MSG_CONFIG, json.dumps(cfg).encode("utf-8"))
+        # Also push any custom asset images referenced in config
+        seen = set()
+        for page in cfg.get("pages", []):
+            for btn in page.get("buttons", []):
+                if not btn:
+                    continue
+                img = btn.get("image")
+                if img and img.startswith("/assets/") and img not in seen:
+                    seen.add(img)
+                    data = self.cb["get_asset_bytes"](img)
+                    if data:
+                        name_b = img.encode("utf-8")
+                        self.send_frame(MSG_ASSET_IMG, struct.pack(">H", len(name_b)) + name_b + data)
+
+    def _push_missing_app_icons(self):
+        if not self.connected or "get_app_icons" not in self.cb:
+            return
+        try:
+            icons = self.cb["get_app_icons"]()
+            for key, raw in icons.items():
+                if raw and key not in self._sent_app_icons:
+                    name_b = ("appicon:" + key).encode("utf-8")
+                    if self.send_frame(MSG_ASSET_IMG, struct.pack(">H", len(name_b)) + name_b + raw):
+                        self._sent_app_icons.add(key)
+        except Exception:
+            pass
+
+    def push_widgets(self):
+        if not self.connected:
+            return
+        self._push_missing_app_icons()
+        w = self.cb["get_widgets_payload"]()
+        self.send_frame(MSG_WIDGETS, json.dumps(w).encode("utf-8"))
+
+    def push_od_image(self, pos, raw_bytes):
+        if not self.connected:
+            return
+        payload = struct.pack(">B", int(pos)) + (raw_bytes or b"")
+        self.send_frame(MSG_OD_IMG, payload)
+
+    def push_od_clear(self):
+        if not self.connected:
+            return
+        self.send_frame(MSG_OD_CLEAR, b"")
+
+    def push_artwork(self, raw_bytes):
+        if not self.connected or not raw_bytes:
+            return
+        self.send_frame(MSG_ARTWORK, raw_bytes)
+
+    def _drop_connection(self):
+        self.connected = False
+        self._sent_app_icons.clear()
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+            self.sock = None
+
+    def _sync_initial_state(self):
+        self.push_config()
+        time.sleep(0.15)
+        self.push_widgets()
+        imgs = self.cb["get_opendeck_images"]()
+        for pos_str, item in imgs.items():
+            if item and item[0]:
+                self.push_od_image(int(pos_str), item[0])
+        if "get_artwork_bytes" in self.cb:
+            art = self.cb["get_artwork_bytes"]()
+            if art:
+                self.push_artwork(art)
+        if "on_usb_connected" in self.cb:
+            self.cb["on_usb_connected"]()
+
+    def _recv_exact(self, sock, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("USB socket closed")
+            buf += chunk
+        return buf
+
+    def _read_loop(self, sock):
+        try:
+            while self._running and self.connected:
+                hdr = self._recv_exact(sock, 5)
+                msg_type, length = struct.unpack(">BI", hdr)
+                if length > 4 * 1024 * 1024:
+                    raise ValueError("Frame too large")
+                payload = self._recv_exact(sock, length) if length > 0 else b""
+                if msg_type == MSG_OD_KEY_DOWN and len(payload) >= 1:
+                    self.cb["on_od_key"]("keyDown", payload[0])
+                elif msg_type == MSG_OD_KEY_UP and len(payload) >= 1:
+                    self.cb["on_od_key"]("keyUp", payload[0])
+                elif msg_type == MSG_TRIGGER and len(payload) >= 2:
+                    self.cb["on_trigger"](payload[0], payload[1])
+                    self.push_widgets()
+                elif msg_type == MSG_VOLUME and len(payload) >= 1:
+                    delta = struct.unpack(">b", payload[:1])[0]
+                    self.cb["on_volume"](delta)
+                    self.push_widgets()
+                elif msg_type == MSG_VOLUME_SET and len(payload) >= 1:
+                    pct = payload[0]
+                    if "on_volume_set" in self.cb:
+                        self.cb["on_volume_set"](pct)
+                elif msg_type == MSG_MEDIA_CMD and len(payload) >= 1:
+                    cmd_id = payload[0]
+                    if "on_media_cmd" in self.cb:
+                        self.cb["on_media_cmd"](cmd_id)
+                elif msg_type == MSG_MONITOR and len(payload) >= 3:
+                    bus, vcp, val = payload[0], payload[1], payload[2]
+                    if "on_monitor" in self.cb:
+                        self.cb["on_monitor"](bus, vcp, val)
+                elif msg_type == MSG_AUDIO_SINK and len(payload) > 0:
+                    sink_name = payload.decode("utf-8", "ignore").strip()
+                    if sink_name and "on_audio_sink" in self.cb:
+                        self.cb["on_audio_sink"](sink_name)
+                        self.push_widgets()
+                elif msg_type == MSG_APP_VOL and len(payload) >= 6:
+                    app_id, vol_pct, mute_flag = struct.unpack(">IBB", payload[:6])
+                    if "on_app_vol" in self.cb:
+                        self.cb["on_app_vol"](app_id, vol_pct, mute_flag == 1)
+                        if mute_flag == 1:
+                            self.push_widgets()
+                elif msg_type == MSG_DISCORD_VOL and len(payload) >= 3:
+                    vol_pct, mute_flag = payload[0], payload[1]
+                    uid = payload[2:].decode("utf-8", "ignore").strip()
+                    if uid and "on_discord_vol" in self.cb:
+                        self.cb["on_discord_vol"](uid, vol_pct, mute_flag == 1)
+                        if mute_flag == 1:
+                            self.push_widgets()
+                elif msg_type == MSG_PING:
+                    pass
+        except Exception:
+            pass
+        finally:
+            print("[USB-Deck] iPad deconnecte du cable USB.", flush=True)
+            self._drop_connection()
+
+    def _widget_push_loop(self):
+        while self._running:
+            time.sleep(2.0)
+            if self.connected:
+                self.push_widgets()
+
+    def _connect_loop(self):
+        woken_ids = set()
+        woken_wifi = False
+        last_tick = time.time()
+        while self._running:
+            now = time.time()
+            # Detect PC resume from suspend (wall-clock jump > 8s)
+            if now - last_tick > 8.0:
+                woken_ids.clear()
+                woken_wifi = False
+            last_tick = now
+
+            if self.connected:
+                time.sleep(1.0)
+                continue
+
+            # 1. Try USB 2.0 (usbmuxd) first if plugged into PC
+            usb_connected = False
+            try:
+                devices = usbmux_list_devices()
+                cur_usb_ids = set()
+                for dev in devices:
+                    props = dev.get("Properties", {})
+                    if props.get("ConnectionType") != "USB":
+                        continue
+                    dev_id = dev.get("DeviceID") or props.get("DeviceID")
+                    if dev_id is not None:
+                        cur_usb_ids.add(dev_id)
+
+                woken_ids.intersection_update(cur_usb_ids)
+
+                for dev in devices:
+                    props = dev.get("Properties", {})
+                    if props.get("ConnectionType") != "USB":
+                        continue
+                    dev_id = dev.get("DeviceID") or props.get("DeviceID")
+                    try:
+                        s = usbmux_connect(dev_id, IPAD_USB_PORT)
+                        with self.send_lock:
+                            self.sock = s
+                            self.connected = True
+                            self.device_serial = props.get("SerialNumber", "USB")
+                        woken_ids.add(dev_id)
+                        usb_connected = True
+                        print(f"[USB-Deck] iPad connecte en USB 2.0 (DeviceID={dev_id}) !", flush=True)
+                        self._sync_initial_state()
+                        self._read_loop(s)
+                        last_tick = time.time()
+                        break
+                    except Exception:
+                        if dev_id not in woken_ids:
+                            woken_ids.add(dev_id)
+                            if "on_usb_need_wake" in self.cb:
+                                print(f"[USB-Deck] iPad USB en veille (DeviceID={dev_id}), reveil auto...", flush=True)
+                                self.cb["on_usb_need_wake"]()
+                                time.sleep(2.5)
+            except Exception:
+                pass
+
+            # 2. Fallback to Wi-Fi LAN (works when iPad is on a 10W wall charger!)
+            wifi_ip = get_ipad_wifi_ip()
+            if not usb_connected and not self.connected and wifi_ip:
+                try:
+                    s = socket.create_connection((wifi_ip, IPAD_USB_PORT), timeout=1.5)
+                    s.settimeout(None)
+                    try:
+                        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except Exception:
+                        pass
+                    with self.send_lock:
+                        self.sock = s
+                        self.connected = True
+                        self.device_serial = f"WiFi:{wifi_ip}"
+                    woken_wifi = True
+                    print(f"[USB-Deck] iPad connecte en Wi-Fi ({wifi_ip}:{IPAD_USB_PORT}) !", flush=True)
+                    self._sync_initial_state()
+                    self._read_loop(s)
+                    last_tick = time.time()
+                except Exception:
+                    # Check if iPad is reachable on Wi-Fi SSH (port 22) -> asleep or app closed!
+                    ssh_ok = False
+                    try:
+                        p = socket.create_connection((wifi_ip, 22), timeout=0.8)
+                        p.close()
+                        ssh_ok = True
+                    except Exception:
+                        woken_wifi = False  # iPad left Wi-Fi / turned off -> allow wake next time
+                    if ssh_ok and not woken_wifi:
+                        woken_wifi = True
+                        if "on_usb_need_wake" in self.cb:
+                            print(f"[USB-Deck] iPad Wi-Fi detecte ({wifi_ip}), reveil + lancement app...", flush=True)
+                            self.cb["on_usb_need_wake"]()
+                            time.sleep(2.5)
+            time.sleep(1.5)

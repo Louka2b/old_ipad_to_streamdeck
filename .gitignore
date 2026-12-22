@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.pyo
+ios_app/build/
+.DS_Store
+*.log

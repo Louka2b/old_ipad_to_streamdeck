@@ -1,0 +1,1303 @@
+#!/usr/bin/env python3
+"""
+iPad 1 (iOS 5.1.1) Ultra-Customizable Stream Deck Server + Native OpenDeck Bridge
+- Serves iOS 5.1.1 Safari client at /
+- Serves modern PC Visual Web Studio at /studio
+- Connects natively to OpenDeck via com.ipad.streamdeck.sdPlugin (virtual hardware device)
+- Zero mandatory external dependencies (optional Pillow for image optimization/WebP->PNG)
+"""
+
+import base64
+import io
+import json
+import mimetypes
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from web_ipad import IPAD_HTML
+from web_studio import STUDIO_HTML
+from usb_bridge import USBDeckBridge
+from mixer_discord import DiscordVoiceClient, CiderNowPlaying, read_mixer_apps, set_app_volume, get_cached_app_icons
+
+try:
+    from PIL import Image
+    HAS_PIL = True
+except Exception:
+    HAS_PIL = False
+
+PORT = int(os.environ.get("STREAMDECK_PORT", "8765"))
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "deck_config.json")
+ASSETS_DIR = os.path.join(BASE_DIR, "assets")
+PLUGIN_SRC_DIR = os.path.join(BASE_DIR, "opendeck_plugin", "com.ipad.streamdeck.sdPlugin")
+
+os.makedirs(ASSETS_DIR, exist_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Thread-safe In-Memory Config & Runtime State
+# ---------------------------------------------------------------------------
+_config_lock = threading.Lock()
+_config_cache = None
+_config_version = 1
+_config_mtime = 0.0
+_toggle_states = {}
+_state_cond = threading.Condition()
+
+
+def notify_state_change():
+    with _state_cond:
+        _state_cond.notify_all()
+
+
+def load_config():
+    global _config_cache, _config_version, _config_mtime
+    with _config_lock:
+        try:
+            mt = os.path.getmtime(CONFIG_PATH)
+        except OSError:
+            mt = 0.0
+        if _config_cache is None or mt != _config_mtime:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                _config_cache = json.load(f)
+            _config_mtime = mt
+            _config_version += 1
+        return _config_cache
+
+
+def save_config(cfg):
+    global _config_cache, _config_version, _config_mtime
+    with _config_lock:
+        tmp = CONFIG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, CONFIG_PATH)
+        _config_cache = cfg
+        _config_mtime = os.path.getmtime(CONFIG_PATH)
+        _config_version += 1
+    notify_state_change()
+    if USB_BRIDGE is not None:
+        USB_BRIDGE.push_config()
+
+
+# ---------------------------------------------------------------------------
+# OpenDeck Bridge State (Long-Poll Queue + Live Button Images)
+# ---------------------------------------------------------------------------
+class OpenDeckState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cond = threading.Condition(self.lock)
+        self.connected = False
+        self.last_seen = 0.0
+        self.device = {"id": "ip-ipad1", "name": "iPad Stream Deck", "rows": 3, "columns": 5}
+        self.images_raw = {}      # str(position) -> (bytes, content_type)
+        self.image_versions = {}  # str(position) -> int
+        self.brightness = 100
+        self.version = 1
+        self.pending_events = []
+
+    def sync_device_from_config(self, cfg):
+        od = cfg.get("opendeck") or {}
+        with self.lock:
+            self.device["name"] = od.get("deviceName", self.device["name"])
+            self.device["rows"] = int(od.get("rows", self.device["rows"]))
+            self.device["columns"] = int(od.get("columns", self.device["columns"]))
+
+    def is_connected(self):
+        with self.lock:
+            if self.connected and (time.time() - self.last_seen) > 35:
+                self.connected = False
+            return self.connected
+
+    def push_event(self, ev):
+        with self.cond:
+            self.pending_events.append(ev)
+            self.cond.notify_all()
+
+    def pop_events_long_poll(self, timeout=15.0):
+        with self.cond:
+            self.connected = True
+            self.last_seen = time.time()
+            if not self.pending_events:
+                self.cond.wait(timeout=timeout)
+            self.last_seen = time.time()
+            evs = list(self.pending_events)
+            self.pending_events.clear()
+            return evs, dict(self.device)
+
+    def handle_bridge_event(self, msg):
+        ev = msg.get("event")
+        usb_action = None
+        with self.lock:
+            self.last_seen = time.time()
+            if ev == "bridgeConnected":
+                self.connected = True
+                if msg.get("rows"):
+                    self.device["rows"] = int(msg["rows"])
+                if msg.get("columns"):
+                    self.device["columns"] = int(msg["columns"])
+                if msg.get("name"):
+                    self.device["name"] = msg["name"]
+                self.version += 1
+            elif ev == "bridgeDisconnected":
+                self.connected = False
+                self.version += 1
+            elif ev == "setBrightness":
+                self.connected = True
+                self.brightness = max(10, min(100, int(msg.get("brightness", 100))))
+                self.version += 1
+            elif ev == "setImage":
+                self.connected = True
+                pos = msg.get("position")
+                img = msg.get("image")
+                if pos is None and img is None:
+                    self.images_raw.clear()
+                    self.image_versions.clear()
+                    usb_action = ("clear", None, None)
+                elif pos is not None:
+                    key = str(pos)
+                    if img:
+                        raw_bytes, ctype = decode_image_for_ios5(img)
+                        if raw_bytes:
+                            self.images_raw[key] = (raw_bytes, ctype)
+                            self.image_versions[key] = self.image_versions.get(key, 0) + 1
+                            usb_action = ("img", int(pos), raw_bytes)
+                    else:
+                        self.images_raw.pop(key, None)
+                        self.image_versions.pop(key, None)
+                        usb_action = ("img", int(pos), b"")
+                self.version += 1
+        if usb_action and USB_BRIDGE is not None:
+            if usb_action[0] == "clear":
+                USB_BRIDGE.push_od_clear()
+            else:
+                USB_BRIDGE.push_od_image(usb_action[1], usb_action[2])
+        notify_state_change()
+
+    def get_image_bytes(self, pos_str):
+        with self.lock:
+            return self.images_raw.get(pos_str)
+
+    def snapshot(self, since_version=-1):
+        conn = self.is_connected()
+        with self.lock:
+            out = {
+                "connected": conn,
+                "device": dict(self.device),
+                "brightness": self.brightness,
+                "version": self.version,
+            }
+            if since_version != self.version:
+                out["imageVersions"] = dict(self.image_versions)
+            return out
+
+
+OPENDECK = OpenDeckState()
+USB_BRIDGE = None
+
+
+def decode_image_for_ios5(data_uri):
+    """Decode data URI to crisp iOS 5.1.1-safe binary image (zero-copy fast path for PNG/JPEG)."""
+    if not isinstance(data_uri, str) or "," not in data_uri:
+        return None, None
+    try:
+        header, b64 = data_uri.split(",", 1)
+        raw = base64.b64decode(b64)
+        ctype = "image/png"
+        if "image/jpeg" in header or "image/jpg" in header:
+            ctype = "image/jpeg"
+        elif "image/svg" in header:
+            ctype = "image/svg+xml"
+        elif "image/gif" in header:
+            ctype = "image/gif"
+        # Fast path: already small PNG/JPEG/GIF/SVG -> zero PIL overhead
+        if "webp" not in header and len(raw) <= 65536:
+            return raw, ctype
+        if HAS_PIL and ctype != "image/svg+xml":
+            im = Image.open(io.BytesIO(raw))
+            if im.width > 144 or im.height > 144 or "webp" in header:
+                im.thumbnail((144, 144))
+                buf = io.BytesIO()
+                im.save(buf, format="PNG", compress_level=1)
+                return buf.getvalue(), "image/png"
+        return raw, ctype
+    except Exception:
+        return None, None
+
+
+# ---------------------------------------------------------------------------
+# Dynamic System Widgets (Cached every 2s, zero external deps)
+# ---------------------------------------------------------------------------
+_widget_cache = {"ts": 0.0, "values": {}, "sinks": [], "mixerApps": [], "discordVoice": {"channel": "", "users": []}, "nowPlaying": {"title": "", "artist": "", "album": ""}}
+_prev_cpu = None
+_prev_gpu_eng = None
+_prev_net = None
+DISCORD_VOICE = DiscordVoiceClient()
+CIDER_NP = CiderNowPlaying()
+
+
+def _read_hwmon_sensors():
+    cpu_temp = "--°C"
+    gpu_temp = "--°C"
+    gpu_power = "--W"
+    gpu_fan = ""
+    try:
+        for entry in sorted(os.listdir("/sys/class/hwmon")):
+            d = os.path.join("/sys/class/hwmon", entry)
+            try:
+                name = open(os.path.join(d, "name"), "r").read().strip()
+            except OSError:
+                continue
+            if name == "k10temp":
+                try:
+                    t = int(open(os.path.join(d, "temp1_input")).read().strip())
+                    cpu_temp = f"{int(round(t / 1000.0))}°C"
+                except OSError:
+                    pass
+            elif name == "amdgpu":
+                try:
+                    t = int(open(os.path.join(d, "temp1_input")).read().strip())
+                    gpu_temp = f"{int(round(t / 1000.0))}°C"
+                except OSError:
+                    pass
+                try:
+                    pw = int(open(os.path.join(d, "power1_average")).read().strip())
+                    gpu_power = f"{int(round(pw / 1000000.0))}W"
+                except OSError:
+                    pass
+                try:
+                    rpm = int(open(os.path.join(d, "fan1_input")).read().strip())
+                    gpu_fan = f"{rpm} RPM"
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return cpu_temp, gpu_temp, gpu_power, gpu_fan
+
+
+def _read_net_speed():
+    global _prev_net
+    try:
+        rx_tot = 0
+        tx_tot = 0
+        with open("/proc/net/dev", "r", encoding="utf-8") as f:
+            for line in f.readlines()[2:]:
+                if ":" not in line:
+                    continue
+                iface, rest = line.split(":", 1)
+                iface = iface.strip()
+                if iface == "lo" or iface.startswith(("docker", "br-", "veth", "virbr")):
+                    continue
+                cols = rest.split()
+                if len(cols) >= 9:
+                    rx_tot += int(cols[0])
+                    tx_tot += int(cols[8])
+        now = time.monotonic()
+        if _prev_net is None:
+            _prev_net = (now, rx_tot, tx_tot)
+            return "0.0 Mb/s", "0%"
+        dt = max(0.1, now - _prev_net[0])
+        drx = max(0, rx_tot - _prev_net[1])
+        dtx = max(0, tx_tot - _prev_net[2])
+        _prev_net = (now, rx_tot, tx_tot)
+        mbps = ((drx + dtx) * 8.0) / (dt * 1_000_000.0)
+        if mbps >= 100.0:
+            label = f"{mbps:.0f} Mb/s"
+        elif mbps >= 1.0:
+            label = f"{mbps:.1f} Mb/s"
+        else:
+            kbps = (drx + dtx) / (dt * 1024.0)
+            label = f"{kbps:.0f} Ko/s"
+        # Scale sparkline nicely against 100 Mbps
+        pct = max(0, min(100, int(round(mbps))))
+        return label, f"{pct}%"
+    except Exception:
+        return "0 Ko/s", "0%"
+
+
+def _read_ram_detail():
+    try:
+        info = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k.strip()] = int(v.strip().split()[0])
+                if "MemAvailable" in info and "MemTotal" in info:
+                    break
+        total_kb = info.get("MemTotal", 1)
+        avail_kb = info.get("MemAvailable", 0)
+        used_kb = max(0, total_kb - avail_kb)
+        pct = int(round(100.0 * used_kb / total_kb))
+        used_g = used_kb / (1024.0 * 1024.0)
+        tot_g = total_kb / (1024.0 * 1024.0)
+        return f"{max(0, min(100, pct))}%", f"{used_g:.1f}/{tot_g:.0f}G"
+    except Exception:
+        return "--%", ""
+
+
+def _read_audio_sinks():
+    if not shutil.which("pactl"):
+        return []
+    try:
+        default_sink = subprocess.check_output(
+            ["pactl", "get-default-sink"], stderr=subprocess.DEVNULL, timeout=0.8
+        ).decode("utf-8", "replace").strip()
+        out = subprocess.check_output(
+            ["pactl", "list", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0
+        ).decode("utf-8", "replace")
+        sinks = []
+        cur_name = None
+        cur_desc = None
+        def _is_hidden_sink(name, desc):
+            low = ((name or "") + " " + (desc or "")).lower()
+            return (
+                ("audio_duplique_casque" in low)
+                or ("sortie virtuelle" in low)
+                or ("as-aftmm" in low)
+                or ("raop_sink" in low)
+                or ("apple" in low)
+                or ("macbook" in low)
+            )
+
+        for line in out.splitlines():
+            s = line.strip()
+            if s.startswith("Sink #"):
+                if cur_name and not _is_hidden_sink(cur_name, cur_desc):
+                    sinks.append({"name": cur_name, "label": cur_desc or cur_name, "active": cur_name == default_sink})
+                cur_name = None
+                cur_desc = None
+            elif s.startswith("Name:"):
+                cur_name = s.split(":", 1)[1].strip()
+            elif s.startswith("Description:"):
+                cur_desc = s.split(":", 1)[1].strip()
+        if cur_name and not _is_hidden_sink(cur_name, cur_desc):
+            sinks.append({"name": cur_name, "label": cur_desc or cur_name, "active": cur_name == default_sink})
+        return sinks[:6]
+    except Exception:
+        return []
+
+
+def _set_default_audio_sink(sink_name):
+    if not shutil.which("pactl") or not sink_name:
+        return
+    try:
+        # 1. Find numeric PipeWire node ID for wpctl + set default on both pactl and wpctl
+        sinks_out = subprocess.check_output(
+            ["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0
+        ).decode("utf-8", "replace")
+        target_id = None
+        for line in sinks_out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == sink_name:
+                target_id = parts[0]
+                break
+
+        subprocess.run(["pactl", "set-default-sink", sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+        if target_id and shutil.which("wpctl"):
+            subprocess.run(["wpctl", "set-default", target_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+
+        # 2. Ensure target sink is unmuted
+        subprocess.run(["pactl", "set-sink-mute", sink_name, "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+
+        # 3. Move ONLY real application streams (skip internal combine/loopback outputs!)
+        si_out = subprocess.check_output(
+            ["pactl", "list", "sink-inputs"], stderr=subprocess.DEVNULL, timeout=1.0
+        ).decode("utf-8", "replace")
+        cur_id = None
+        is_internal = False
+        for line in si_out.splitlines():
+            s = line.strip()
+            if s.startswith("Sink Input #"):
+                if cur_id and not is_internal:
+                    subprocess.run(["pactl", "move-sink-input", cur_id, sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+                cur_id = s.split("#", 1)[1].strip()
+                is_internal = False
+            elif "Sortie Virtuelle Casque Separee" in s or "audio_duplique_casque" in s or "node.passive = \"true\"" in s:
+                is_internal = True
+        if cur_id and not is_internal:
+            subprocess.run(["pactl", "move-sink-input", cur_id, sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+
+        _widget_cache["sinks"] = _read_audio_sinks()
+    except Exception:
+        pass
+
+
+def _find_amd_card_dir():
+    drm = "/sys/class/drm"
+    try:
+        for name in sorted(os.listdir(drm)):
+            if re.match(r"^card\d+$", name):
+                dev = os.path.join(drm, name, "device")
+                if os.path.isfile(os.path.join(dev, "gpu_busy_percent")):
+                    return dev
+    except Exception:
+        pass
+    return None
+
+
+def _read_drm_engine_ns():
+    """Sum unique DRM client encode/decode engine nanoseconds from /proc/*/fdinfo/*."""
+    clients = {}  # client_id -> (enc_ns, dec_ns)
+    try:
+        for pid in os.listdir("/proc"):
+            if not pid.isdigit():
+                continue
+            fdir = f"/proc/{pid}/fdinfo"
+            try:
+                fds = os.listdir(fdir)
+            except OSError:
+                continue
+            for fd in fds:
+                try:
+                    with open(f"{fdir}/{fd}", "r", encoding="utf-8", errors="ignore") as f:
+                        txt = f.read(1024)
+                except OSError:
+                    continue
+                if "drm-client-id:" not in txt:
+                    continue
+                cid = None
+                enc_ns = 0
+                dec_ns = 0
+                for line in txt.splitlines():
+                    if line.startswith("drm-client-id:"):
+                        cid = line.split(":", 1)[1].strip()
+                    elif line.startswith("drm-engine-enc") or line.startswith("drm-engine-vcn_enc"):
+                        parts = line.split(":", 1)[1].strip().split()
+                        if parts and parts[0].isdigit():
+                            enc_ns += int(parts[0])
+                    elif line.startswith("drm-engine-dec") or line.startswith("drm-engine-vcn_dec"):
+                        parts = line.split(":", 1)[1].strip().split()
+                        if parts and parts[0].isdigit():
+                            dec_ns += int(parts[0])
+                if cid is not None and cid not in clients:
+                    clients[cid] = (enc_ns, dec_ns)
+    except Exception:
+        pass
+    tot_enc = sum(v[0] for v in clients.values())
+    tot_dec = sum(v[1] for v in clients.values())
+    return tot_enc, tot_dec
+
+
+def _read_gpu_stats():
+    global _prev_gpu_eng
+    gpu_pct = "--%"
+    vram_str = "--%"
+    enc_pct = "0%"
+    dec_pct = "0%"
+
+    card_dir = _find_amd_card_dir()
+    if card_dir:
+        try:
+            with open(os.path.join(card_dir, "gpu_busy_percent"), "r", encoding="utf-8") as f:
+                gpu_pct = f"{int(f.read().strip())}%"
+        except Exception:
+            pass
+        try:
+            with open(os.path.join(card_dir, "mem_info_vram_used"), "r", encoding="utf-8") as f:
+                used = int(f.read().strip())
+            with open(os.path.join(card_dir, "mem_info_vram_total"), "r", encoding="utf-8") as f:
+                total = int(f.read().strip())
+            if total > 0:
+                used_gb = used / (1024 ** 3)
+                total_gb = total / (1024 ** 3)
+                vram_str = f"{used_gb:.1f}/{total_gb:.0f}G"
+        except Exception:
+            pass
+
+        now = time.monotonic()
+        enc_ns, dec_ns = _read_drm_engine_ns()
+        if _prev_gpu_eng is not None:
+            dt = now - _prev_gpu_eng[0]
+            if dt > 0.1:
+                d_enc = max(0, enc_ns - _prev_gpu_eng[1])
+                d_dec = max(0, dec_ns - _prev_gpu_eng[2])
+                e_val = int(round(100.0 * d_enc / (dt * 1e9)))
+                d_val = int(round(100.0 * d_dec / (dt * 1e9)))
+                enc_pct = f"{max(0, min(100, e_val))}%"
+                dec_pct = f"{max(0, min(100, d_val))}%"
+        _prev_gpu_eng = (now, enc_ns, dec_ns)
+
+    return gpu_pct, vram_str, enc_pct, dec_pct
+
+
+def _read_cpu_percent():
+    global _prev_cpu
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            parts = f.readline().split()[1:]
+        nums = [int(x) for x in parts[:7]]
+        idle = nums[3] + nums[4]
+        total = sum(nums)
+        if _prev_cpu is None:
+            _prev_cpu = (idle, total)
+            return "0%"
+        d_idle = idle - _prev_cpu[0]
+        d_total = total - _prev_cpu[1]
+        _prev_cpu = (idle, total)
+        if d_total <= 0:
+            return "0%"
+        pct = int(round(100.0 * (d_total - d_idle) / d_total))
+        return f"{max(0, min(100, pct))}%"
+    except Exception:
+        return "--%"
+
+
+def _read_ram_percent():
+    try:
+        info = {}
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                info[k.strip()] = int(v.strip().split()[0])
+                if "MemAvailable" in info and "MemTotal" in info:
+                    break
+        total = info.get("MemTotal", 1)
+        avail = info.get("MemAvailable", 0)
+        pct = int(round(100.0 * (total - avail) / total))
+        return f"{max(0, min(100, pct))}%"
+    except Exception:
+        return "--%"
+
+
+def _is_sink_muted():
+    try:
+        if shutil.which("pactl"):
+            out = subprocess.check_output(
+                ["pactl", "get-sink-mute", "@DEFAULT_SINK@"],
+                stderr=subprocess.DEVNULL, timeout=0.6
+            ).decode("utf-8", "replace")
+            return "yes" in out.lower()
+    except Exception:
+        pass
+    return False
+
+
+def _toggle_all_audio_mute():
+    if not shutil.which("pactl"):
+        return False, "pactl introuvable"
+    currently_muted = _is_sink_muted()
+    target = "0" if currently_muted else "1"
+    try:
+        out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+        sinks = [line.split()[0] for line in out.splitlines() if line.strip()]
+    except Exception:
+        sinks = ["@DEFAULT_SINK@"]
+    if "@DEFAULT_SINK@" not in sinks:
+        sinks.append("@DEFAULT_SINK@")
+    for s in sinks:
+        subprocess.run(["pactl", "set-sink-mute", s, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+    vol = _read_volume()
+    _widget_cache["values"]["volume"] = vol
+    return True, ("Audio MUTE" if target == "1" else "Audio ON (" + vol + ")")
+
+
+def _toggle_all_mic_mute():
+    if not shutil.which("pactl"):
+        return False, "pactl introuvable"
+    try:
+        cur = subprocess.check_output(["pactl", "get-source-mute", "@DEFAULT_SOURCE@"], stderr=subprocess.DEVNULL, timeout=0.6).decode("utf-8", "replace")
+        target = "0" if "yes" in cur.lower() else "1"
+        out = subprocess.check_output(["pactl", "list", "short", "sources"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+        sources = [line.split()[0] for line in out.splitlines() if line.strip() and ".monitor" not in line]
+    except Exception:
+        target = "toggle"
+        sources = ["@DEFAULT_SOURCE@"]
+    if not sources:
+        sources = ["@DEFAULT_SOURCE@"]
+    for src in sources:
+        subprocess.run(["pactl", "set-source-mute", src, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+    return True, ("Micro MUTE" if target == "1" else "Micro ON")
+
+
+def _read_volume():
+    try:
+        if shutil.which("pactl"):
+            if _is_sink_muted():
+                return "MUTE"
+            out = subprocess.check_output(
+                ["pactl", "get-sink-volume", "@DEFAULT_SINK@"],
+                stderr=subprocess.DEVNULL, timeout=0.6
+            ).decode("utf-8", "replace")
+            m = re.search(r"(\d+)%", out)
+            if m:
+                return m.group(1) + "%"
+    except Exception:
+        pass
+    return "--%"
+
+
+def _read_media():
+    try:
+        if shutil.which("playerctl"):
+            out = subprocess.check_output(
+                ["playerctl", "metadata", "--format", "{{title}}"],
+                stderr=subprocess.DEVNULL, timeout=0.6
+            ).decode("utf-8", "replace").strip()
+            if out:
+                return (out[:14] + "...") if len(out) > 15 else out
+    except Exception:
+        pass
+    return "Pause"
+
+
+def _widget_worker_loop():
+    while True:
+        try:
+            gpu_u, gpu_v, gpu_e, gpu_d = _read_gpu_stats()
+            cpu_t, gpu_t, gpu_p, gpu_f = _read_hwmon_sensors()
+            net_lbl, net_pct = _read_net_speed()
+            ram_pct, ram_gb = _read_ram_detail()
+            _widget_cache["values"] = {
+                "clock": time.strftime("%H:%M"),
+                "date": time.strftime("%d/%m"),
+                "cpu": _read_cpu_percent(),
+                "cpu_temp": cpu_t,
+                "ram": ram_pct,
+                "ram_gb": ram_gb,
+                "volume": _read_volume(),
+                "media": _read_media(),
+                "gpu_usage": gpu_u,
+                "gpu_temp": gpu_t,
+                "gpu_power": gpu_p,
+                "gpu_info": f"{gpu_t} • {gpu_p}",
+                "gpu_vram": gpu_v,
+                "gpu_enc": gpu_e,
+                "gpu_dec": gpu_d,
+                "net": net_lbl,
+                "net_pct": net_pct,
+            }
+            _widget_cache["sinks"] = _read_audio_sinks()
+            _widget_cache["mixerApps"] = read_mixer_apps()
+            _widget_cache["discordVoice"] = DISCORD_VOICE.poll_voice_channel()
+            np_info, new_art = CIDER_NP.poll()
+            _widget_cache["nowPlaying"] = np_info
+            if new_art and USB_BRIDGE is not None:
+                USB_BRIDGE.push_artwork(new_art)
+            _widget_cache["ts"] = time.time()
+        except Exception:
+            pass
+        time.sleep(2.0)
+
+
+def get_widgets():
+    return _widget_cache["values"]
+
+
+# ---------------------------------------------------------------------------
+# Action Runner
+# ---------------------------------------------------------------------------
+def get_lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def _run_single_action(action):
+    action_type = action.get("type", "shell")
+
+    if action_type == "shell":
+        cmd = action.get("command", "")
+        if not cmd:
+            return False, "Commande vide"
+        subprocess.Popen(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, "OK: " + action.get("label", cmd)
+
+    elif action_type == "key":
+        keys = action.get("keys", "")
+        if not keys:
+            return False, "Aucune touche definie"
+        if shutil.which("xdotool"):
+            subprocess.Popen(["xdotool", "key", "--clearmodifiers", keys],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, "Touche: " + keys
+        elif shutil.which("wtype"):
+            subprocess.Popen(["wtype", keys], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, "Touche: " + keys
+        elif shutil.which("ydotool"):
+            subprocess.Popen(["ydotool", "key", keys], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True, "Touche: " + keys
+        return False, "Installe xdotool (X11) ou wtype/ydotool (Wayland)"
+
+    elif action_type == "opendeck_key":
+        pos = int(action.get("position", 0))
+        if not OPENDECK.is_connected():
+            return False, "OpenDeck non connecte"
+        OPENDECK.push_event({"event": "keyDown", "position": pos})
+        def _up():
+            time.sleep(0.08)
+            OPENDECK.push_event({"event": "keyUp", "position": pos})
+        threading.Thread(target=_up, daemon=True).start()
+        return True, f"OpenDeck #{pos + 1}"
+
+    elif action_type == "url":
+        url = action.get("url", "")
+        if not url:
+            return False, "URL vide"
+        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, "URL ouverte"
+
+    elif action_type == "webhook":
+        url = action.get("url", "")
+        method = action.get("method", "GET").upper()
+        if not url:
+            return False, "URL webhook vide"
+        def _send():
+            try:
+                req = urllib.request.Request(url, method=method)
+                urllib.request.urlopen(req, timeout=5)
+            except Exception:
+                pass
+        threading.Thread(target=_send, daemon=True).start()
+        return True, f"Webhook {method} envoye"
+
+    elif action_type == "streamcontroller":
+        args = action.get("args", [])
+        if isinstance(args, str):
+            args = args.split()
+        if shutil.which("flatpak"):
+            cmd = ["flatpak", "run", "com.core447.StreamController"] + args
+        elif shutil.which("streamcontroller"):
+            cmd = ["streamcontroller"] + args
+        else:
+            return False, "StreamController introuvable"
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, "StreamController OK"
+
+    elif action_type == "streamdeck_ui":
+        args = action.get("args", [])
+        if isinstance(args, str):
+            args = args.split()
+        binary = shutil.which("streamdeckc") or shutil.which("streamdeck")
+        if not binary:
+            return False, "streamdeckc / streamdeck introuvable"
+        subprocess.Popen([binary] + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True, "streamdeck-ui OK"
+
+    elif action_type == "multi":
+        steps = action.get("actions") or []
+        def _run_macro():
+            for st in steps:
+                if st.get("type") == "delay":
+                    time.sleep(max(0.01, int(st.get("ms", 200)) / 1000.0))
+                else:
+                    _run_single_action(st)
+        threading.Thread(target=_run_macro, daemon=True).start()
+        return True, f"Macro ({len(steps)} etapes)"
+
+    elif action_type == "mute_audio":
+        return _toggle_all_audio_mute()
+
+    elif action_type == "mute_mic":
+        return _toggle_all_mic_mute()
+
+    elif action_type == "page":
+        return True, "Changement de page"
+
+    return False, "Type inconnu: " + str(action_type)
+
+
+def run_button_action(btn, page_idx, btn_idx):
+    extra = {}
+    if btn.get("toggle"):
+        key = f"{page_idx}:{btn_idx}"
+        new_state = not _toggle_states.get(key, False)
+        _toggle_states[key] = new_state
+        extra["toggleState"] = new_state
+        if new_state and btn.get("stateOn") and btn["stateOn"].get("command"):
+            ok, msg = _run_single_action({"type": "shell", "command": btn["stateOn"]["command"], "label": btn["stateOn"].get("label", btn.get("label", ""))})
+            return ok, msg, extra
+    ok, msg = _run_single_action(btn)
+    return ok, msg, extra
+
+
+def install_opendeck_plugin():
+    if not os.path.isdir(PLUGIN_SRC_DIR):
+        return False, "Dossier plugin introuvable: " + PLUGIN_SRC_DIR
+    home = os.path.expanduser("~")
+    targets = []
+    native_cfg = os.path.join(home, ".config", "opendeck")
+    flatpak_cfg = os.path.join(home, ".var", "app", "me.amankhanna.opendeck", "config", "opendeck")
+    if os.path.isdir(native_cfg) or shutil.which("opendeck"):
+        targets.append(os.path.join(native_cfg, "plugins"))
+    if os.path.isdir(flatpak_cfg) or (shutil.which("flatpak") and subprocess.run(["flatpak", "info", "me.amankhanna.opendeck"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0):
+        targets.append(os.path.join(flatpak_cfg, "plugins"))
+    if not targets:
+        targets.append(os.path.join(native_cfg, "plugins"))
+
+    installed = []
+    for tdir in targets:
+        os.makedirs(tdir, exist_ok=True)
+        dest = os.path.join(tdir, "com.ipad.streamdeck.sdPlugin")
+        if os.path.exists(dest):
+            shutil.rmtree(dest)
+        shutil.copytree(PLUGIN_SRC_DIR, dest)
+        for exe in ("run.sh", "bridge.py"):
+            p = os.path.join(dest, exe)
+            if os.path.exists(p):
+                os.chmod(p, 0o755)
+        installed.append(dest)
+    return True, "Plugin installe dans : " + ", ".join(installed) + " (redemarre OpenDeck !)"
+
+
+# ---------------------------------------------------------------------------
+# HTTP Server
+# ---------------------------------------------------------------------------
+class StreamDeckHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):
+        path = args[0] if args else ""
+        if "/api/state" in path or "/api/opendeck/poll" in path or "/api/opendeck/status" in path or "/api/opendeck/img/" in path:
+            return
+        sys.stdout.write("[iPad-Deck] %s - %s\n" % (self.address_string(), format % args))
+        sys.stdout.flush()
+
+    def _send_json(self, obj, code=200):
+        body = json.dumps(obj).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_html(self, html, code=200):
+        body = html.encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json_body(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length).decode("utf-8")
+        return json.loads(raw)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        if path in ("/", "/index.html"):
+            self._send_html(IPAD_HTML)
+        elif path in ("/studio", "/editor", "/studio/"):
+            self._send_html(STUDIO_HTML)
+        elif path == "/api/config":
+            try:
+                cfg = load_config()
+                OPENDECK.sync_device_from_config(cfg)
+                self._send_json(cfg)
+            except Exception as e:
+                self._send_json({"ok": False, "message": str(e)}, 500)
+        elif path == "/api/state":
+            qs = parse_qs(parsed.query)
+            cv = int(qs.get("cv", ["-1"])[0])
+            ov = int(qs.get("ov", ["-1"])[0])
+            wait = qs.get("wait", ["0"])[0] == "1"
+            load_config()
+            if wait and cv == _config_version and ov == OPENDECK.version:
+                with _state_cond:
+                    _state_cond.wait(timeout=15.0)
+            self._send_json({
+                "configVersion": _config_version,
+                "widgets": get_widgets(),
+                "toggleStates": dict(_toggle_states),
+                "opendeck": OPENDECK.snapshot(since_version=ov),
+            })
+        elif path == "/api/assets":
+            files = []
+            if os.path.isdir(ASSETS_DIR):
+                for fn in sorted(os.listdir(ASSETS_DIR), reverse=True):
+                    if not fn.startswith("."):
+                        files.append("/assets/" + fn)
+            self._send_json({"ok": True, "assets": files})
+        elif path.startswith("/download/"):
+            fn = os.path.basename(path[len("/download/"):])
+            full = os.path.join(BASE_DIR, "dist", fn)
+            if os.path.isfile(full):
+                with open(full, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{fn}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        elif path.startswith("/assets/"):
+            fn = os.path.basename(path[len("/assets/"):])
+            full = os.path.join(ASSETS_DIR, fn)
+            if os.path.isfile(full):
+                ctype, _ = mimetypes.guess_type(full)
+                with open(full, "rb") as f:
+                    data = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype or "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        elif path == "/api/opendeck/status":
+            self._send_json(OPENDECK.snapshot(since_version=-1))
+        elif path.startswith("/api/opendeck/img/"):
+            pos_str = path[len("/api/opendeck/img/"):].strip("/")
+            item = OPENDECK.get_image_bytes(pos_str)
+            if item:
+                data, ctype = item
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=31536000")
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        elif path == "/api/opendeck/poll":
+            evs, dev = OPENDECK.pop_events_long_poll(timeout=15.0)
+            self._send_json({"ok": True, "events": evs, "device": dev})
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        try:
+            if path == "/api/config":
+                cfg = self._read_json_body()
+                save_config(cfg)
+                OPENDECK.sync_device_from_config(cfg)
+                self._send_json({"ok": True, "version": _config_version})
+
+            elif path == "/api/trigger":
+                payload = self._read_json_body()
+                page_idx = int(payload.get("page", 0))
+                btn_idx = int(payload.get("index", 0))
+                cfg = load_config()
+                btn = cfg["pages"][page_idx]["buttons"][btn_idx]
+                ok, msg, extra = run_button_action(btn, page_idx, btn_idx)
+                resp = {"ok": ok, "message": msg}
+                resp.update(extra)
+                self._send_json(resp)
+
+            elif path == "/api/volume":
+                payload = self._read_json_body()
+                if not shutil.which("pactl"):
+                    self._send_json({"ok": False, "message": "pactl introuvable"})
+                    return
+                if payload.get("mute"):
+                    ok, msg = _toggle_all_audio_mute()
+                    vol = _widget_cache["values"].get("volume", _read_volume())
+                    self._send_json({"ok": ok, "volume": vol, "message": msg})
+                    return
+                elif "delta" in payload:
+                    delta = int(payload["delta"])
+                    sign = "+" if delta >= 0 else ""
+                    try:
+                        out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+                        sinks = [line.split()[0] for line in out.splitlines() if line.strip()]
+                    except Exception:
+                        sinks = ["@DEFAULT_SINK@"]
+                    for s in sinks:
+                        subprocess.run(["pactl", "set-sink-volume", s, f"{sign}{delta}%"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+                vol = _read_volume()
+                _widget_cache["values"]["volume"] = vol
+                self._send_json({"ok": True, "volume": vol, "message": "Volume: " + vol})
+
+            elif path == "/api/upload":
+                payload = self._read_json_body()
+                fname = re.sub(r"[^a-zA-Z0-9._-]", "_", payload.get("filename", "img.png"))
+                data_url = payload.get("data", "")
+                if "," not in data_url:
+                    self._send_json({"ok": False, "message": "Data URI invalide"}, 400)
+                    return
+                _, b64 = data_url.split(",", 1)
+                raw = base64.b64decode(b64)
+                stem = os.path.splitext(fname)[0][:32]
+                out_name = f"{int(time.time())}_{stem}.png"
+                out_path = os.path.join(ASSETS_DIR, out_name)
+                if HAS_PIL:
+                    im = Image.open(io.BytesIO(raw))
+                    im.thumbnail((1024, 1024))
+                    im.save(out_path, format="PNG", optimize=True)
+                else:
+                    ext = os.path.splitext(fname)[1] or ".png"
+                    out_name = f"{int(time.time())}_{stem}{ext}"
+                    out_path = os.path.join(ASSETS_DIR, out_name)
+                    with open(out_path, "wb") as f:
+                        f.write(raw)
+                self._send_json({"ok": True, "path": "/assets/" + out_name})
+
+            elif path == "/api/opendeck/event":
+                msg = self._read_json_body()
+                OPENDECK.handle_bridge_event(msg)
+                self._send_json({"ok": True})
+
+            elif path == "/api/opendeck/key":
+                payload = self._read_json_body()
+                ev = payload.get("event", "keyDown")
+                pos = int(payload.get("position", 0))
+                if not OPENDECK.is_connected():
+                    self._send_json({"ok": False, "message": "OpenDeck non connecte"})
+                    return
+                OPENDECK.push_event({"event": ev, "position": pos})
+                self._send_json({"ok": True})
+
+            elif path == "/api/opendeck/resize":
+                payload = self._read_json_body()
+                name = payload.get("name", "iPad Stream Deck")
+                rows = max(1, min(8, int(payload.get("rows", 3))))
+                cols = max(1, min(10, int(payload.get("columns", 5))))
+                with OPENDECK.lock:
+                    OPENDECK.device["name"] = name
+                    OPENDECK.device["rows"] = rows
+                    OPENDECK.device["columns"] = cols
+                    OPENDECK.images_raw.clear()
+                    OPENDECK.image_versions.clear()
+                    OPENDECK.version += 1
+                notify_state_change()
+                OPENDECK.push_event({"event": "resize", "name": name, "rows": rows, "columns": cols})
+                self._send_json({"ok": True})
+
+            elif path == "/api/opendeck/rerender":
+                OPENDECK.push_event({"event": "rerenderImages"})
+                self._send_json({"ok": True})
+
+            elif path == "/api/opendeck/install":
+                ok, msg = install_opendeck_plugin()
+                self._send_json({"ok": ok, "message": msg})
+
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+        except Exception as e:
+            self._send_json({"ok": False, "message": str(e)}, 500)
+
+
+_monitor_lock = threading.Lock()
+_monitor_cond = threading.Condition(_monitor_lock)
+_monitor_pending = {}  # (bus, vcp) -> val
+
+
+def _monitor_worker_loop():
+    all_buses = [6, 5]
+    while True:
+        with _monitor_cond:
+            while not _monitor_pending:
+                _monitor_cond.wait()
+            items = list(_monitor_pending.items())
+            _monitor_pending.clear()
+        if not shutil.which("ddcutil"):
+            continue
+        for (bus, vcp), val in items:
+            vcp_hex = f"0x{vcp:02x}"
+            val_arg = f"0x{val:02x}" if vcp == 0x60 else str(int(val))
+            target_buses = all_buses if bus == 0 else [bus]
+            threads = []
+            for b in target_buses:
+                def _run_one(bus_id=b):
+                    try:
+                        subprocess.run(
+                            ["ddcutil", "--bus", str(bus_id), "--noverify", "setvcp", vcp_hex, val_arg],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4.0
+                        )
+                    except Exception:
+                        pass
+                t = threading.Thread(target=_run_one, daemon=True)
+                t.start()
+                threads.append(t)
+            for t in threads:
+                t.join(timeout=4.5)
+
+
+def _queue_monitor_vcp(bus, vcp, val):
+    with _monitor_cond:
+        _monitor_pending[(int(bus), int(vcp))] = int(val)
+        _monitor_cond.notify_all()
+
+
+def _init_usb_bridge():
+    global USB_BRIDGE
+
+    def _get_widgets_payload():
+        return {
+            "widgets": get_widgets(),
+            "audioSinks": list(_widget_cache.get("sinks") or []),
+            "mixerApps": list(_widget_cache.get("mixerApps") or []),
+            "discordVoice": dict(_widget_cache.get("discordVoice") or {"channel": "", "users": []}),
+            "nowPlaying": dict(_widget_cache.get("nowPlaying") or {"title": "", "artist": "", "album": ""}),
+            "toggleStates": dict(_toggle_states),
+            "opendeckConnected": OPENDECK.is_connected(),
+            "transport": "Wi-Fi" if (USB_BRIDGE and str(USB_BRIDGE.device_serial or "").startswith("WiFi:")) else "USB",
+            "brightness": OPENDECK.brightness,
+        }
+
+    def _get_asset_bytes(rel_path):
+        fn = os.path.basename(rel_path)
+        full = os.path.join(ASSETS_DIR, fn)
+        if os.path.isfile(full):
+            with open(full, "rb") as f:
+                return f.read()
+        return None
+
+    def _on_od_key(ev_name, pos):
+        if OPENDECK.is_connected():
+            OPENDECK.push_event({"event": ev_name, "position": int(pos)})
+
+    def _on_trigger(page_idx, btn_idx):
+        try:
+            cfg = load_config()
+            btn = cfg["pages"][page_idx]["buttons"][btn_idx]
+            if btn:
+                run_button_action(btn, page_idx, btn_idx)
+        except Exception:
+            pass
+
+    def _on_volume(delta):
+        if not shutil.which("pactl"):
+            return
+        if delta == 0:
+            _toggle_all_audio_mute()
+        else:
+            sign = "+" if delta > 0 else ""
+            try:
+                out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+                sinks = [line.split()[0] for line in out.splitlines() if line.strip()]
+            except Exception:
+                sinks = ["@DEFAULT_SINK@"]
+            for s in sinks:
+                subprocess.run(["pactl", "set-sink-volume", s, f"{sign}{delta}%"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+            _widget_cache["values"]["volume"] = _read_volume()
+
+    def _on_volume_set(pct):
+        if not shutil.which("pactl"):
+            return
+        v = max(0, min(100, int(pct)))
+        try:
+            out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+            sinks = [line.split()[0] for line in out.splitlines() if line.strip()]
+        except Exception:
+            sinks = ["@DEFAULT_SINK@"]
+        for s in sinks:
+            subprocess.run(["pactl", "set-sink-volume", s, f"{v}%"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+        _widget_cache["values"]["volume"] = f"{v}%"
+
+    def _on_usb_connected():
+        if OPENDECK.is_connected():
+            OPENDECK.push_event({"event": "rerenderImages"})
+
+    def _on_usb_need_wake():
+        def _wake():
+            try:
+                subprocess.run(
+                    [sys.executable, os.path.join(BASE_DIR, "ipad_power.py"), "wake"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15.0
+                )
+            except Exception:
+                pass
+        threading.Thread(target=_wake, daemon=True).start()
+
+    def _on_app_vol(app_id, vol_pct, toggle_mute):
+        set_app_volume(app_id, vol_pct, toggle_mute=toggle_mute)
+        if toggle_mute:
+            _widget_cache["mixerApps"] = read_mixer_apps()
+
+    def _on_discord_vol(uid, vol_pct, toggle_mute):
+        DISCORD_VOICE.set_user_voice(uid, volume=None if toggle_mute else vol_pct, toggle_mute=toggle_mute)
+        _widget_cache["discordVoice"] = {"channel": DISCORD_VOICE.channel_name, "users": list(DISCORD_VOICE.users)}
+
+    def _on_media_cmd(cmd_id):
+        mapping = {1: "previous", 2: "playpause", 3: "next"}
+        act = mapping.get(int(cmd_id))
+        if not act:
+            return
+        def _run():
+            CIDER_NP.control(act)
+            time.sleep(0.35)
+            np_info, new_art = CIDER_NP.poll()
+            _widget_cache["nowPlaying"] = np_info
+            if USB_BRIDGE is not None:
+                USB_BRIDGE.push_widgets()
+                if new_art:
+                    USB_BRIDGE.push_artwork(new_art)
+        threading.Thread(target=_run, daemon=True).start()
+
+    USB_BRIDGE = USBDeckBridge({
+        "get_config": load_config,
+        "get_widgets_payload": _get_widgets_payload,
+        "get_opendeck_images": lambda: dict(OPENDECK.images_raw),
+        "get_artwork_bytes": lambda: CIDER_NP.art_bytes,
+        "get_asset_bytes": _get_asset_bytes,
+        "get_app_icons": get_cached_app_icons,
+        "on_od_key": _on_od_key,
+        "on_trigger": _on_trigger,
+        "on_volume": _on_volume,
+        "on_volume_set": _on_volume_set,
+        "on_monitor": _queue_monitor_vcp,
+        "on_audio_sink": _set_default_audio_sink,
+        "on_app_vol": _on_app_vol,
+        "on_discord_vol": _on_discord_vol,
+        "on_media_cmd": _on_media_cmd,
+        "on_usb_connected": _on_usb_connected,
+        "on_usb_need_wake": _on_usb_need_wake,
+    })
+    USB_BRIDGE.start()
+
+
+def main():
+    try:
+        cfg = load_config()
+        OPENDECK.sync_device_from_config(cfg)
+    except Exception:
+        pass
+    threading.Thread(target=_widget_worker_loop, daemon=True).start()
+    threading.Thread(target=_monitor_worker_loop, daemon=True).start()
+    _init_usb_bridge()
+    ip = get_lan_ip()
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), StreamDeckHandler)
+    print("======================================================")
+    print("  iPad Stream Deck Studio + OpenDeck pret sur Linux !")
+    print("  -> Sur ton iPad  : http://%s:%d" % (ip, PORT))
+    print("  -> Studio PC     : http://127.0.0.1:%d/studio" % PORT)
+    print("  -> Config        : %s" % CONFIG_PATH)
+    print("======================================================")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nArret du serveur.")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
