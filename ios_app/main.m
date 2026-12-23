@@ -173,7 +173,8 @@ static void aqPushPCM(const void *data, uint32_t len) {
         }
         if (slot < 0) break; // Drop excess frame if queue full (keeps latency low!)
         uint32_t chunk = (rem > AQ_BUF_SIZE) ? AQ_BUF_SIZE : rem;
-        memcpy(gAudioBufs[slot]->mAudioData, p, chunk);
+        uint8_t *dst = (uint8_t *)gAudioBufs[slot]->mAudioData;
+        for (uint32_t k = 0; k < chunk; k++) dst[k] = p[k];
         gAudioBufs[slot]->mAudioDataByteSize = chunk;
         gAudioBufFree[slot] = NO;
         AudioQueueEnqueueBuffer(gAudioQueue, gAudioBufs[slot], 0, NULL);
