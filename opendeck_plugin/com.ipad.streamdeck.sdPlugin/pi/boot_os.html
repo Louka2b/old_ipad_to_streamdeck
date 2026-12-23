@@ -78,7 +78,7 @@
     currentSettings = {
       bootId: bootId,
       bootLabel: found ? found.label : "",
-      confirm: true
+      confirm: false
     };
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({

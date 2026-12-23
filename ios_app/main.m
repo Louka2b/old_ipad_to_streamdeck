@@ -1160,7 +1160,7 @@ static float parseWidgetPercent(NSString *val) {
     [bgBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
     [_shutdownOverlay addSubview:bgBtn];
 
-    CGFloat cw = 620.0f, ch = 204.0f;
+    CGFloat cw = 520.0f, ch = 204.0f;
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(floorf((b.size.width - cw) / 2.0f), b.size.height - ch - 22.0f, cw, ch)];
     card.backgroundColor = [UIColor colorWithRed:0.10f green:0.115f blue:0.15f alpha:1.0f];
     card.opaque = YES;
@@ -1185,45 +1185,35 @@ static float parseWidgetPercent(NSString *val) {
     sub.textAlignment = UITextAlignmentCenter;
     sub.font = [UIFont systemFontOfSize:15.0f];
     sub.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
-    sub.text = @"Redemarrer sur Windows, redemarrer ou eteindre ?";
+    sub.text = @"Redemarrer ou eteindre l'ordinateur maintenant ?";
     [card addSubview:sub];
     [sub release];
 
     UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    cancelBtn.frame = CGRectMake(20, 122, 134, 56);
+    cancelBtn.frame = CGRectMake(20, 122, 148, 56);
     cancelBtn.backgroundColor = [UIColor colorWithRed:0.19f green:0.22f blue:0.29f alpha:1.0f];
     cancelBtn.layer.cornerRadius = 12.0f;
-    cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+    cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
     [cancelBtn setTitle:@"Annuler" forState:UIControlStateNormal];
     [cancelBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [cancelBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:cancelBtn];
 
-    UIButton *winBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    winBtn.frame = CGRectMake(168, 122, 134, 56);
-    winBtn.backgroundColor = [UIColor colorWithRed:0.0f green:0.47f blue:0.83f alpha:1.0f];
-    winBtn.layer.cornerRadius = 12.0f;
-    winBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
-    [winBtn setTitle:@"Windows" forState:UIControlStateNormal];
-    [winBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [winBtn addTarget:self action:@selector(onConfirmRebootWindows) forControlEvents:UIControlEventTouchUpInside];
-    [card addSubview:winBtn];
-
     UIButton *rebootBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    rebootBtn.frame = CGRectMake(316, 122, 134, 56);
+    rebootBtn.frame = CGRectMake(186, 122, 148, 56);
     rebootBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.47f blue:0.04f alpha:1.0f];
     rebootBtn.layer.cornerRadius = 12.0f;
-    rebootBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+    rebootBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
     [rebootBtn setTitle:@"Redemarrer" forState:UIControlStateNormal];
     [rebootBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [rebootBtn addTarget:self action:@selector(onConfirmReboot) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:rebootBtn];
 
     UIButton *okBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    okBtn.frame = CGRectMake(464, 122, 136, 56);
+    okBtn.frame = CGRectMake(352, 122, 148, 56);
     okBtn.backgroundColor = [UIColor colorWithRed:0.86f green:0.20f blue:0.20f alpha:1.0f];
     okBtn.layer.cornerRadius = 12.0f;
-    okBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+    okBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
     [okBtn setTitle:@"Eteindre" forState:UIControlStateNormal];
     [okBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [okBtn addTarget:self action:@selector(onConfirmShutdown) forControlEvents:UIControlEventTouchUpInside];
@@ -1236,12 +1226,6 @@ static float parseWidgetPercent(NSString *val) {
 
 - (void)onCancelShutdown {
     _shutdownOverlay.hidden = YES;
-}
-
-- (void)onConfirmRebootWindows {
-    _shutdownOverlay.hidden = YES;
-    const char *cmd = "windows";
-    [self sendFrameType:MSG_SHUTDOWN_CONFIRM payload:cmd length:7];
 }
 
 - (void)onConfirmReboot {

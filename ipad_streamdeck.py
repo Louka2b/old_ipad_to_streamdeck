@@ -1548,16 +1548,12 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
             elif path == "/api/system/reboot_os":
                 data = self._read_json_body()
                 boot_id = str(data.get("bootId", "")).strip()
-                boot_lbl = str(data.get("bootLabel", "")).strip() or boot_id
-                confirm = bool(data.get("confirm", False))
                 if not boot_id or boot_id == "ask":
                     def _push_boots():
                         entries = _read_boot_entries()
                         if USB_BRIDGE is not None:
                             USB_BRIDGE.push_boot_entries({"entries": entries})
                     threading.Thread(target=_push_boots, daemon=True).start()
-                elif confirm and USB_BRIDGE is not None:
-                    USB_BRIDGE.push_boot_entries({"entries": [{"id": boot_id, "label": boot_lbl, "current": False}]})
                 else:
                     def _do_boot():
                         _reboot_to_boot_id(boot_id)
@@ -1747,8 +1743,10 @@ def _reboot_to_boot_id(boot_id):
             subprocess.run(["bcdedit", "/set", "{fwbootmgr}", "bootsequence", boot_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
         win_backend.system_power("reboot")
     else:
+        efibin = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
         if re.match(r"^[0-9A-Fa-f]{4}$", str(boot_id)):
-            subprocess.run(["sudo", "-n", "/usr/sbin/efibootmgr", "-n", str(boot_id)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+            r = subprocess.run(["sudo", "-n", efibin, "-n", str(boot_id)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3.0)
+            print(f"[Boot] efibootmgr -n {boot_id} rc={r.returncode}", flush=True)
         subprocess.run(["systemctl", "reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
