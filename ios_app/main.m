@@ -33,6 +33,7 @@
 #define MSG_TERM_OUT         0x08
 #define MSG_AUDIO_PCM        0x09
 #define MSG_OD_IMG_REF       0x0A
+#define MSG_CIDER_QUEUE      0x0B
 #define OD_IMG_CACHE_MAX     64
 
 static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
@@ -59,6 +60,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_SHUTDOWN_CONFIRM 0x1B
 #define MSG_TERM_IN          0x1C
 #define MSG_CLIPBOARD_SELECT 0x1D
+#define MSG_CIDER_JUMP       0x1E
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -599,6 +601,11 @@ static float parseWidgetPercent(NSString *val) {
     UIView *_clipListView;
     UILabel *_clipFeedbackLbl;
     NSArray *_clipboardItems;
+    UIView *_queueBackdrop;
+    UIView *_queuePanel;
+    UIScrollView *_queueScroll;
+    UILabel *_queueTitleLbl;
+    NSArray *_ciderQueueItems;
     UILabel *_bigClockLabel;
     UILabel *_bigDateLabel;
     UIImageView *_npArtView;
@@ -1802,6 +1809,211 @@ static void registerBundledFontsOnce(void) {
     uint8_t idx = (uint8_t)sender.tag;
     [self sendFrameType:MSG_CLIPBOARD_SELECT payload:&idx length:1];
     _clipFeedbackLbl.text = @"Copie !";
+}
+
+// ---------------------------------------------------------------------------
+// Cider Queue ("A suivre / Next Songs") Interactive Overlay
+// ---------------------------------------------------------------------------
+- (void)buildCiderQueuePanelIfNeeded {
+    if (_queueBackdrop) return;
+    CGRect b = self.view.bounds;
+    CGFloat w = b.size.width;
+    CGFloat h = b.size.height;
+
+    _queueBackdrop = [[UIView alloc] initWithFrame:b];
+    _queueBackdrop.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.65f];
+    _queueBackdrop.hidden = YES;
+    _queueBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    UIButton *dismissBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    dismissBtn.frame = b;
+    dismissBtn.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [dismissBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
+    [_queueBackdrop addSubview:dismissBtn];
+
+    CGFloat pw = 620.0f, ph = 540.0f;
+    _queuePanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), floorf((h - ph) / 2.0f), pw, ph)];
+    _queuePanel.backgroundColor = [UIColor colorWithRed:0.07f green:0.082f blue:0.115f alpha:1.0f];
+    _queuePanel.opaque = YES;
+    _queuePanel.layer.cornerRadius = 18.0f;
+    _queuePanel.layer.borderWidth = 1.5f;
+    _queuePanel.layer.borderColor = [UIColor colorWithRed:0.98f green:0.18f blue:0.28f alpha:0.85f].CGColor;
+    _queuePanel.clipsToBounds = YES;
+    [_queueBackdrop addSubview:_queuePanel];
+
+    _queueTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 14, 380, 26)];
+    _queueTitleLbl.backgroundColor = _queuePanel.backgroundColor;
+    _queueTitleLbl.opaque = YES;
+    _queueTitleLbl.font = [UIFont boldSystemFontOfSize:17.0f];
+    _queueTitleLbl.textColor = [UIColor whiteColor];
+    _queueTitleLbl.text = @"Cider — A suivre";
+    [_queuePanel addSubview:_queueTitleLbl];
+    [_queueTitleLbl release];
+
+    UIButton *refBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    refBtn.frame = CGRectMake(pw - 166, 12, 82, 28);
+    refBtn.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
+    refBtn.layer.cornerRadius = 8.0f;
+    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    [refBtn setTitle:@"Actualiser" forState:UIControlStateNormal];
+    [refBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.85f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
+    [refBtn addTarget:self action:@selector(onRefreshCiderQueue) forControlEvents:UIControlEventTouchUpInside];
+    [_queuePanel addSubview:refBtn];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    closeBtn.frame = CGRectMake(pw - 76, 12, 62, 28);
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.16f blue:0.26f alpha:1.0f];
+    closeBtn.layer.cornerRadius = 8.0f;
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
+    [_queuePanel addSubview:closeBtn];
+
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, 50, pw - 28, 1)];
+    sep.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.27f alpha:1.0f];
+    sep.opaque = YES;
+    [_queuePanel addSubview:sep];
+    [sep release];
+
+    _queueScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 58, pw - 28, ph - 70)];
+    _queueScroll.backgroundColor = _queuePanel.backgroundColor;
+    _queueScroll.opaque = YES;
+    [_queuePanel addSubview:_queueScroll];
+    [_queueScroll release];
+
+    [_queuePanel release];
+    [self.view addSubview:_queueBackdrop];
+    [_queueBackdrop release];
+}
+
+- (void)showCiderQueueData:(NSDictionary *)data {
+    [self buildCiderQueuePanelIfNeeded];
+    NSArray *items = [data objectForKey:@"items"];
+    if (![items isKindOfClass:[NSArray class]]) items = [NSArray array];
+    [_ciderQueueItems release];
+    _ciderQueueItems = [items retain];
+
+    NSInteger total = [[data objectForKey:@"total"] integerValue];
+    BOOL online = [[data objectForKey:@"online"] boolValue];
+    if (!online) {
+        _queueTitleLbl.text = @"Cider — Hors ligne";
+    } else if (total > 0) {
+        _queueTitleLbl.text = [NSString stringWithFormat:@"Cider — A suivre (%d titres)", (int)total];
+    } else {
+        _queueTitleLbl.text = @"Cider — A suivre";
+    }
+
+    for (UIView *sv in [[_queueScroll subviews] copy]) {
+        [sv removeFromSuperview];
+        [sv release];
+    }
+
+    CGFloat lw = _queueScroll.bounds.size.width;
+    NSInteger n = (NSInteger)[_ciderQueueItems count];
+    if (n == 0) {
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(10, 180, lw - 20, 44)];
+        empty.backgroundColor = _queueScroll.backgroundColor;
+        empty.opaque = YES;
+        empty.numberOfLines = 2;
+        empty.textAlignment = UITextAlignmentCenter;
+        empty.font = [UIFont systemFontOfSize:14.0f];
+        empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
+        empty.text = online ? @"Aucune musique dans la file d'attente." : @"Lance Cider sur ton PC pour voir la file d'attente.";
+        [_queueScroll addSubview:empty];
+        [empty release];
+        _queueScroll.contentSize = CGSizeMake(lw, _queueScroll.bounds.size.height);
+    } else {
+        UIColor *rowBg = [UIColor colorWithRed:0.11f green:0.13f blue:0.18f alpha:1.0f];
+        UIColor *curBg = [UIColor colorWithRed:0.24f green:0.09f blue:0.14f alpha:1.0f];
+        CGFloat rowH = 56.0f;
+        CGFloat gap = 7.0f;
+        for (NSInteger i = 0; i < n; i++) {
+            NSDictionary *it = [_ciderQueueItems objectAtIndex:i];
+            NSInteger qIdx = [[it objectForKey:@"index"] integerValue];
+            NSString *title = [it objectForKey:@"title"] ?: @"Sans titre";
+            NSString *artist = [it objectForKey:@"artist"] ?: @"";
+            NSString *dur = [it objectForKey:@"duration"] ?: @"";
+            BOOL isCur = [[it objectForKey:@"current"] boolValue];
+
+            UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
+            row.frame = CGRectMake(0, i * (rowH + gap), lw, rowH);
+            row.tag = qIdx;
+            row.backgroundColor = isCur ? curBg : rowBg;
+            row.layer.cornerRadius = 11.0f;
+            row.layer.borderWidth = 1.0f;
+            row.layer.borderColor = isCur
+                ? [UIColor colorWithRed:0.98f green:0.22f blue:0.34f alpha:1.0f].CGColor
+                : [UIColor colorWithRed:0.18f green:0.22f blue:0.30f alpha:1.0f].CGColor;
+            row.clipsToBounds = YES;
+            [row addTarget:self action:@selector(onTapCiderQueueTrack:) forControlEvents:UIControlEventTouchUpInside];
+
+            UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(10, 16, 40, 24)];
+            badge.backgroundColor = isCur
+                ? [UIColor colorWithRed:0.95f green:0.18f blue:0.30f alpha:1.0f]
+                : [UIColor colorWithRed:0.18f green:0.21f blue:0.29f alpha:1.0f];
+            badge.layer.cornerRadius = 6.0f;
+            badge.clipsToBounds = YES;
+            badge.textAlignment = UITextAlignmentCenter;
+            badge.font = [UIFont boldSystemFontOfSize:11.0f];
+            badge.textColor = [UIColor whiteColor];
+            badge.text = isCur ? @"PLAY" : [NSString stringWithFormat:@"+%d", (int)i];
+            badge.userInteractionEnabled = NO;
+            [row addSubview:badge];
+            [badge release];
+
+            UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(60, 8, lw - 122, 22)];
+            tLbl.backgroundColor = row.backgroundColor;
+            tLbl.opaque = YES;
+            tLbl.font = [UIFont boldSystemFontOfSize:14.0f];
+            tLbl.textColor = [UIColor whiteColor];
+            tLbl.text = title;
+            tLbl.userInteractionEnabled = NO;
+            [row addSubview:tLbl];
+            [tLbl release];
+
+            UILabel *aLbl = [[UILabel alloc] initWithFrame:CGRectMake(60, 31, lw - 122, 18)];
+            aLbl.backgroundColor = row.backgroundColor;
+            aLbl.opaque = YES;
+            aLbl.font = [UIFont systemFontOfSize:12.0f];
+            aLbl.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.80f alpha:1.0f];
+            aLbl.text = artist;
+            aLbl.userInteractionEnabled = NO;
+            [row addSubview:aLbl];
+            [aLbl release];
+
+            UILabel *dLbl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 58, 17, 46, 22)];
+            dLbl.backgroundColor = row.backgroundColor;
+            dLbl.opaque = YES;
+            dLbl.textAlignment = UITextAlignmentRight;
+            dLbl.font = [UIFont systemFontOfSize:12.0f];
+            dLbl.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.74f alpha:1.0f];
+            dLbl.text = dur;
+            dLbl.userInteractionEnabled = NO;
+            [row addSubview:dLbl];
+            [dLbl release];
+
+            [_queueScroll addSubview:row];
+        }
+        _queueScroll.contentSize = CGSizeMake(lw, n * (rowH + gap) + 8.0f);
+    }
+
+    _queueBackdrop.hidden = NO;
+    [self.view bringSubviewToFront:_queueBackdrop];
+}
+
+- (void)onCloseCiderQueue {
+    _queueBackdrop.hidden = YES;
+}
+
+- (void)onRefreshCiderQueue {
+    uint32_t v = htonl(0xFFFFFFFFU);
+    [self sendFrameType:MSG_CIDER_JUMP payload:&v length:4];
+}
+
+- (void)onTapCiderQueueTrack:(UIButton *)sender {
+    uint32_t v = htonl((uint32_t)sender.tag);
+    [self sendFrameType:MSG_CIDER_JUMP payload:&v length:4];
 }
 
 // ---------------------------------------------------------------------------
@@ -3308,6 +3520,15 @@ static int recv_exact(int fd, void *buf, size_t n) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         [self showShutdownConfirmOverlay];
                     });
+                } else if (mtype == MSG_CIDER_QUEUE && len > 0) {
+                    id parsed = [NSJSONSerialization JSONObjectWithData:buf options:0 error:nil];
+                    if ([parsed isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *retained = [parsed retain];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self showCiderQueueData:retained];
+                            [retained release];
+                        });
+                    }
                 } else if (mtype == MSG_TERM_OUT && len > 0) {
                     NSString *chunk = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding];
                     if (chunk) {

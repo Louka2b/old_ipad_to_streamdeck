@@ -50,6 +50,7 @@ MSG_CONFIRM_SHUTDOWN = 0x07
 MSG_TERM_OUT = 0x08
 MSG_AUDIO_PCM = 0x09
 MSG_OD_IMG_REF = 0x0A
+MSG_CIDER_QUEUE = 0x0B
 OD_IMG_CACHE_MAX = 64
 
 
@@ -75,6 +76,7 @@ MSG_MEDIA_CMD = 0x1A
 MSG_SHUTDOWN_CONFIRM = 0x1B
 MSG_TERM_IN = 0x1C
 MSG_CLIPBOARD_SELECT = 0x1D
+MSG_CIDER_JUMP = 0x1E
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -318,6 +320,11 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_AUDIO_PCM, pcm_bytes)
 
+    def push_cider_queue(self, queue_dict):
+        if not self.connected:
+            return
+        self.send_frame(MSG_CIDER_QUEUE, json.dumps(queue_dict).encode("utf-8"))
+
     def _drop_connection(self):
         self.connected = False
         self._sent_app_icons.clear()
@@ -416,6 +423,10 @@ class USBDeckBridge:
                     if "on_clipboard_select" in self.cb:
                         self.cb["on_clipboard_select"](payload[0])
                         self.push_widgets()
+                elif msg_type == MSG_CIDER_JUMP and len(payload) >= 4:
+                    idx = struct.unpack(">I", payload[:4])[0]
+                    if "on_cider_jump" in self.cb:
+                        self.cb["on_cider_jump"](idx)
                 elif msg_type == MSG_PING:
                     pass
         except Exception:

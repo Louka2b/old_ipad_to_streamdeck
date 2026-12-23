@@ -1534,6 +1534,14 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_shutdown_prompt()
                 self._send_json({"ok": True})
 
+            elif path == "/api/cider/queue_open":
+                def _push_q():
+                    q = CIDER_NP.get_queue(limit=15)
+                    if USB_BRIDGE is not None:
+                        USB_BRIDGE.push_cider_queue(q)
+                threading.Thread(target=_push_q, daemon=True).start()
+                self._send_json({"ok": True})
+
             else:
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
@@ -2123,6 +2131,22 @@ def _init_usb_bridge():
         if txt is not None:
             _set_pc_clipboard_text(txt)
 
+    def _on_cider_jump(idx):
+        def _run():
+            if idx != 0xFFFFFFFF:
+                CIDER_NP.jump_to_queue(idx)
+                time.sleep(0.35)
+                np_info, new_art = CIDER_NP.poll()
+                _widget_cache["nowPlaying"] = np_info
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                    if new_art:
+                        USB_BRIDGE.push_artwork(new_art)
+            q = CIDER_NP.get_queue(limit=15)
+            if USB_BRIDGE is not None:
+                USB_BRIDGE.push_cider_queue(q)
+        threading.Thread(target=_run, daemon=True).start()
+
     USB_BRIDGE = USBDeckBridge({
         "get_config": load_config,
         "get_widgets_payload": _get_widgets_payload,
@@ -2145,6 +2169,7 @@ def _init_usb_bridge():
         "on_shutdown_confirm": _on_shutdown_confirm,
         "on_term_in": _on_term_in,
         "on_clipboard_select": _on_clipboard_select,
+        "on_cider_jump": _on_cider_jump,
     })
     USB_BRIDGE.start()
 

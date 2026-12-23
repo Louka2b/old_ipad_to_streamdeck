@@ -571,6 +571,8 @@ class CiderNowPlaying:
         self.last_art_url = ""
         self.art_bytes = b""
         self.info = {"title": "", "artist": "", "album": ""}
+        self._active_mpris_bus = ""
+        self._dbus_bus = None
 
     def _get_token(self):
         """Token Cider : variable CIDER_TOKEN, fichier ~/.config/ipad-streamdeck/cider_token, ou reglages du plugin OpenDeck Cider."""
@@ -707,8 +709,145 @@ try {
             self._smtc_new_art = None
             return art
 
+    def _load_artwork(self, art_url):
+        """Fetch/decode artwork from http(s)://, file://, or data:image/... URI -> 200x200 JPEG bytes."""
+        if not art_url or art_url == self.last_art_url:
+            return None
+        art_url_clean = art_url.replace("{w}", "200").replace("{h}", "200")
+        raw = None
+        try:
+            if art_url_clean.startswith(("http://", "https://")):
+                req = urllib.request.Request(art_url_clean, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=3.0) as ar:
+                    raw = ar.read()
+            elif art_url_clean.startswith("file://"):
+                from urllib.parse import unquote, urlparse
+                fpath = unquote(urlparse(art_url_clean).path)
+                if os.path.isfile(fpath):
+                    with open(fpath, "rb") as f:
+                        raw = f.read()
+            elif art_url_clean.startswith("data:") and "," in art_url_clean:
+                import base64
+                raw = base64.b64decode(art_url_clean.split(",", 1)[1])
+        except Exception:
+            raw = None
+        if not raw:
+            return None
+        try:
+            if HAS_PIL:
+                im = Image.open(io.BytesIO(raw)).convert("RGB")
+                im.thumbnail((200, 200))
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=85)
+                raw = buf.getvalue()
+            self.last_art_url = art_url
+            self.art_bytes = raw
+            return raw
+        except Exception:
+            return None
+
+    def _poll_mpris_linux(self):
+        """Linux: query all MPRIS2 players on D-Bus (Brave/YouTube, Chromium, Firefox, Cider, Spotify, VLC...)."""
+        if IS_WINDOWS:
+            return None
+        try:
+            import dbus
+        except Exception:
+            return None
+        try:
+            if self._dbus_bus is None:
+                self._dbus_bus = dbus.SessionBus()
+            bus = self._dbus_bus
+            dbus_obj = bus.get_object("org.freedesktop.DBus", "/org/freedesktop/DBus")
+            names = dbus.Interface(dbus_obj, "org.freedesktop.DBus").ListNames(timeout=0.5)
+        except Exception:
+            self._dbus_bus = None
+            return None
+
+        mpris_names = [str(n) for n in names if str(n).startswith("org.mpris.MediaPlayer2.")]
+        if not mpris_names:
+            self._active_mpris_bus = ""
+            return None
+
+        players = []
+        for bus_name in mpris_names:
+            try:
+                obj = bus.get_object(bus_name, "/org/mpris/MediaPlayer2")
+                props = dbus.Interface(obj, "org.freedesktop.DBus.Properties")
+                status = str(props.Get("org.mpris.MediaPlayer2.Player", "PlaybackStatus", timeout=0.4))
+                meta = props.Get("org.mpris.MediaPlayer2.Player", "Metadata", timeout=0.4)
+                try:
+                    identity = str(props.Get("org.mpris.MediaPlayer2", "Identity", timeout=0.3))
+                except Exception:
+                    identity = bus_name.split(".")[3] if len(bus_name.split(".")) > 3 else ""
+                title = str(meta.get("xesam:title", "") or "").strip()
+                raw_artist = meta.get("xesam:artist", "")
+                if isinstance(raw_artist, (list, tuple)):
+                    artist = ", ".join(str(a) for a in raw_artist if str(a).strip())
+                else:
+                    artist = str(raw_artist or "").strip()
+                album = str(meta.get("xesam:album", "") or "").strip()
+                art_url = str(meta.get("mpris:artUrl", "") or "").strip()
+                if not artist and identity:
+                    artist = identity
+                if not album and identity and identity.lower() != artist.lower():
+                    album = identity
+                players.append({
+                    "bus": bus_name,
+                    "status": status,
+                    "title": title,
+                    "artist": artist,
+                    "album": album,
+                    "art_url": art_url,
+                })
+            except Exception:
+                continue
+
+        if not players:
+            return None
+
+        # Priority: Playing (prefer non-cider or currently active if multiple), then previously active paused, then any paused with title
+        playing = [p for p in players if p["status"] == "Playing" and p["title"]]
+        chosen = None
+        if playing:
+            # Prefer a playing player that matches active or is newly playing (e.g. YouTube while Cider paused)
+            non_cider = [p for p in playing if "cider" not in p["bus"].lower()]
+            if non_cider:
+                chosen = non_cider[0]
+            else:
+                chosen = playing[0]
+        else:
+            with_title = [p for p in players if p["title"]]
+            if with_title:
+                for p in with_title:
+                    if p["bus"] == self._active_mpris_bus:
+                        chosen = p
+                        break
+                if chosen is None:
+                    chosen = with_title[0]
+
+        if not chosen:
+            return None
+
+        self._active_mpris_bus = chosen["bus"]
+        return chosen
+
     def poll(self):
         """Returns (info_dict, new_artwork_bytes_or_None)."""
+        # Linux: universal MPRIS2 (YouTube/Brave/Chromium/Firefox/Spotify/VLC/Cider)
+        if not IS_WINDOWS:
+            mpris = self._poll_mpris_linux()
+            if mpris:
+                self.info = {
+                    "title": mpris["title"],
+                    "artist": mpris["artist"],
+                    "album": mpris["album"],
+                }
+                new_art = self._load_artwork(mpris["art_url"])
+                if new_art or "cider" not in mpris["bus"].lower():
+                    return self.info, new_art
+                # If Cider is active on MPRIS2 without artUrl, fall through to Cider HTTP for artwork
+
         now = time.monotonic()
         cider_next = getattr(self, "_cider_next_try", 0.0)
         if now >= cider_next:
@@ -725,22 +864,7 @@ try {
                 self.info = {"title": title, "artist": artist, "album": album}
 
                 art_url = ((d.get("artwork") or {}).get("url") or "").replace("{w}", "200").replace("{h}", "200")
-                new_art = None
-                if art_url and art_url != self.last_art_url:
-                    self.last_art_url = art_url
-                    try:
-                        with urllib.request.urlopen(art_url, timeout=3.0) as ar:
-                            raw = ar.read()
-                        if HAS_PIL:
-                            im = Image.open(io.BytesIO(raw)).convert("RGB")
-                            im.thumbnail((200, 200))
-                            buf = io.BytesIO()
-                            im.save(buf, format="JPEG", quality=85)
-                            raw = buf.getvalue()
-                        self.art_bytes = raw
-                        new_art = raw
-                    except Exception:
-                        pass
+                new_art = self._load_artwork(art_url)
                 if not title:
                     new_art = self._poll_smtc() or new_art
                 return self.info, new_art
@@ -750,9 +874,28 @@ try {
         return self.info, self._poll_smtc()
 
     def control(self, action):
-        """Send playback command ('previous', 'playpause', 'next') to Cider 4, fallback playerctl."""
+        """Send playback command ('previous', 'playpause', 'next') to active MPRIS2 player, Cider 4, or playerctl."""
         if action not in ("previous", "playpause", "next"):
             return False
+        # Linux: control the active MPRIS2 player directly via D-Bus (works for YouTube, Cider, Spotify, VLC...)
+        if not IS_WINDOWS:
+            try:
+                import dbus
+                bus = self._dbus_bus or dbus.SessionBus()
+                self._dbus_bus = bus
+                target = self._active_mpris_bus
+                if not target:
+                    m = self._poll_mpris_linux()
+                    if m:
+                        target = m["bus"]
+                if target:
+                    method = {"previous": "Previous", "playpause": "PlayPause", "next": "Next"}[action]
+                    obj = bus.get_object(target, "/org/mpris/MediaPlayer2")
+                    iface = dbus.Interface(obj, "org.mpris.MediaPlayer2.Player")
+                    getattr(iface, method)(timeout=0.8)
+                    return True
+            except Exception:
+                pass
         cider_ep = "toggle" if action == "playpause" else action
         if True:
             try:
@@ -789,3 +932,67 @@ try {
             except Exception:
                 pass
         return False
+
+    def get_queue(self, limit=15):
+        """Fetch current + upcoming songs from Cider 4 v2 queue API."""
+        hdrs = self._headers()
+        pos = 0
+        total = 0
+        try:
+            req = urllib.request.Request("http://127.0.0.1:10767/api/v2/queue/position", headers=hdrs)
+            with urllib.request.urlopen(req, timeout=1.5) as r:
+                d = json.loads(r.read().decode("utf-8", "replace"))
+                inner = d.get("data") or d
+                pos = int(inner.get("position", 0))
+                total = int(inner.get("total", 0))
+        except Exception:
+            return {"online": False, "position": 0, "total": 0, "items": []}
+
+        items = []
+        try:
+            offset = max(0, pos)
+            req = urllib.request.Request(
+                f"http://127.0.0.1:10767/api/v2/queue?offset={offset}&limit={int(limit)}",
+                headers=hdrs,
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as r:
+                d = json.loads(r.read().decode("utf-8", "replace"))
+                raw_items = (d.get("data") or {}).get("items") or d.get("items") or []
+            for i, entry in enumerate(raw_items):
+                tr = entry.get("track") or entry
+                attrs = tr.get("attributes") or tr
+                name = attrs.get("name") or attrs.get("title") or "Sans titre"
+                artist = attrs.get("artistName") or attrs.get("artist") or ""
+                dur_ms = int(attrs.get("durationInMillis") or 0)
+                dur_str = ""
+                if dur_ms > 0:
+                    sec = dur_ms // 1000
+                    dur_str = f"{sec // 60}:{sec % 60:02d}"
+                idx = offset + i
+                items.append({
+                    "index": idx,
+                    "title": str(name)[:70],
+                    "artist": str(artist)[:55],
+                    "duration": dur_str,
+                    "current": (idx == pos),
+                })
+        except Exception:
+            pass
+        return {"online": True, "position": pos, "total": total, "items": items}
+
+    def jump_to_queue(self, index):
+        """Jump directly to a specific queue index in Cider 4."""
+        try:
+            hdrs = dict(self._headers())
+            hdrs["Content-Type"] = "application/json"
+            body = json.dumps({"index": int(index)}).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:10767/api/v2/queue/jump",
+                data=body,
+                headers=hdrs,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=1.5) as r:
+                return 200 <= r.status < 300
+        except Exception:
+            return False
