@@ -785,12 +785,12 @@ static float parseWidgetPercent(NSString *val) {
     [_topHeader addSubview:_statusLabel];
     [_statusLabel release];
 
-    // Clean borderless ">_" terminal icon + Clipboard icon right next to the battery %
+    // Clean borderless ">_" terminal icon + Clipboard icon right next to the battery % (44x36 touch targets!)
     UIButton *termBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    termBtn.frame = CGRectMake(w - 146, 7, 26, 22);
+    termBtn.frame = CGRectMake(w - 184, 0, 44, 36);
     termBtn.backgroundColor = rootBg;
     termBtn.opaque = YES;
-    termBtn.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:14.0f] ?: [UIFont boldSystemFontOfSize:13.0f];
+    termBtn.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:18.0f] ?: [UIFont boldSystemFontOfSize:17.0f];
     [termBtn setTitle:@">_" forState:UIControlStateNormal];
     [termBtn setTitleColor:[UIColor colorWithRed:0.35f green:0.90f blue:0.55f alpha:1.0f] forState:UIControlStateNormal];
     [termBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateHighlighted];
@@ -798,24 +798,24 @@ static float parseWidgetPercent(NSString *val) {
     [termBtn addTarget:self action:@selector(onOpenTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
     [_topHeader addSubview:termBtn];
 
-    // Crisp CoreGraphics Clipboard icon right to the right of ">_"
+    // Crisp CoreGraphics Clipboard icon (26x26) right to the right of ">_" (44x36 touch target!)
     UIImage *clipIcon = nil;
     {
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-        CGContextRef ctx = CGBitmapContextCreate(NULL, 20, 20, 8, 80, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGContextRef ctx = CGBitmapContextCreate(NULL, 26, 26, 8, 104, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
         CGColorSpaceRelease(cs);
         if (ctx) {
-            CGContextTranslateCTM(ctx, 0, 20);
+            CGContextTranslateCTM(ctx, 0, 26);
             CGContextScaleCTM(ctx, 1.0f, -1.0f);
             CGContextSetRGBStrokeColor(ctx, 0.56f, 0.78f, 0.98f, 1.0f);
             CGContextSetRGBFillColor(ctx, 0.56f, 0.78f, 0.98f, 1.0f);
-            CGContextSetLineWidth(ctx, 1.6f);
-            CGContextStrokeRect(ctx, CGRectMake(3.5f, 4.5f, 13.0f, 13.5f));
-            CGContextFillRect(ctx, CGRectMake(7.0f, 2.0f, 6.0f, 3.2f));
-            CGContextSetLineWidth(ctx, 1.3f);
-            CGContextMoveToPoint(ctx, 6.5f, 9.0f);  CGContextAddLineToPoint(ctx, 13.5f, 9.0f);
-            CGContextMoveToPoint(ctx, 6.5f, 12.2f); CGContextAddLineToPoint(ctx, 13.5f, 12.2f);
-            CGContextMoveToPoint(ctx, 6.5f, 15.2f); CGContextAddLineToPoint(ctx, 11.2f, 15.2f);
+            CGContextSetLineWidth(ctx, 2.0f);
+            CGContextStrokeRect(ctx, CGRectMake(4.5f, 5.5f, 17.0f, 18.0f));
+            CGContextFillRect(ctx, CGRectMake(9.0f, 2.0f, 8.0f, 4.5f));
+            CGContextSetLineWidth(ctx, 1.7f);
+            CGContextMoveToPoint(ctx, 8.5f, 11.5f); CGContextAddLineToPoint(ctx, 17.5f, 11.5f);
+            CGContextMoveToPoint(ctx, 8.5f, 15.8f); CGContextAddLineToPoint(ctx, 17.5f, 15.8f);
+            CGContextMoveToPoint(ctx, 8.5f, 20.0f); CGContextAddLineToPoint(ctx, 14.5f, 20.0f);
             CGContextStrokePath(ctx);
             CGImageRef cg = CGBitmapContextCreateImage(ctx);
             CGContextRelease(ctx);
@@ -826,14 +826,14 @@ static float parseWidgetPercent(NSString *val) {
         }
     }
     UIButton *clipBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    clipBtn.frame = CGRectMake(w - 116, 7, 24, 22);
+    clipBtn.frame = CGRectMake(w - 136, 0, 44, 36);
     clipBtn.backgroundColor = rootBg;
     clipBtn.opaque = YES;
     if (clipIcon) {
         [clipBtn setImage:clipIcon forState:UIControlStateNormal];
     } else {
         [clipBtn setTitle:@"CP" forState:UIControlStateNormal];
-        clipBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+        clipBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     }
     clipBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [clipBtn addTarget:self action:@selector(onToggleClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
