@@ -27,15 +27,21 @@ if (-not $py) {
     Write-Host "[ERREUR] Python 3 introuvable ! Installe Python 3 depuis https://www.python.org/downloads/ (coche 'Add Python to PATH')." -ForegroundColor Red
     exit 1
 }
-Write-Host "[1/5] Python detecte : $($py.Source)" -ForegroundColor Green
+Write-Host "[1/7] Python detecte : $($py.Source)" -ForegroundColor Green
 
 # 2. Installer les dependances Windows
-Write-Host "[2/5] Installation des dependances Python Windows..." -ForegroundColor Yellow
+Write-Host "[2/7] Installation des dependances Python Windows..." -ForegroundColor Yellow
 & $py.Source -m pip install --upgrade pip | Out-Null
 & $py.Source -m pip install -r (Join-Path $RepoDir "requirements-windows.txt")
 
+# 2b. Installer OpenDeck si absent (winget)
+if (-not (Test-Path (Join-Path $env:APPDATA "opendeck")) -and -not (Get-Command opendeck -ErrorAction SilentlyContinue)) {
+    Write-Host "[2/7] Installation d'OpenDeck via winget..." -ForegroundColor Yellow
+    try { winget install --id nekename.OpenDeck -e --accept-package-agreements --accept-source-agreements } catch { Write-Host "    winget a echoue : installe OpenDeck a la main (https://github.com/nekename/OpenDeck/releases)" -ForegroundColor Red }
+}
+
 # 3. Installer le plugin OpenDeck
-Write-Host "[3/5] Installation du plugin OpenDeck..." -ForegroundColor Yellow
+Write-Host "[3/7] Installation du plugin OpenDeck..." -ForegroundColor Yellow
 $odPlugins = Join-Path $env:APPDATA "opendeck\plugins"
 $srcPlugin = Join-Path $RepoDir "opendeck_plugin\com.ipad.streamdeck.sdPlugin"
 $dstPlugin = Join-Path $odPlugins "com.ipad.streamdeck.sdPlugin"
@@ -52,21 +58,36 @@ $ipFile = Join-Path $cfgDir "wifi_ip"
 New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
 $existingIp = if (Test-Path $ipFile) { (Get-Content $ipFile -Raw).Trim() } else { "" }
 $prompt = if ($existingIp) { "IP Wi-Fi de l'iPad (Entree pour garder $existingIp)" } else { "IP Wi-Fi de l'iPad (ex: 192.168.1.77, ou vide pour USB uniquement)" }
-$newIp = Read-Host "[4/5] $prompt"
+$newIp = Read-Host "[4/7] $prompt"
 if ($newIp.Trim()) {
     Set-Content -Path $ipFile -Value $newIp.Trim() -Encoding ASCII
 }
 
-# 5. Demarrage automatique silencieux au login Windows
-Write-Host "[5/5] Configuration du demarrage automatique Windows..." -ForegroundColor Yellow
+# 5. Cle SSH + deploiement de l'app sur l'iPad
+$key = Join-Path $env:USERPROFILE ".ssh\id_ipad_deck"
+if (-not (Test-Path $key)) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $key) | Out-Null
+    ssh-keygen -t rsa -b 2048 -N '""' -f $key -C ipad-streamdeck | Out-Null
+}
+$ans = Read-Host "[5/7] Installer l'app sur l'iPad maintenant ? (iPad en USB ou Wi-Fi, OpenSSH installe) [O/n]"
+if ($ans -eq "" -or $ans -match "^[OoYy]") {
+    $tw = Read-Host "[6/7] Installer aussi le tweak veille/reveil auto ? [O/n]"
+    if ($tw -eq "") { $tw = "O" }
+    & $py.Source (Join-Path $RepoDir "deploy_ipad.py") $RepoDir (Join-Path $RepoDir "dist\iPadStreamDeck.ipa") (Join-Path $RepoDir "dist\iPadDeckPower.dylib") (Join-Path $RepoDir "ios_app\iPadDeckPower.plist") (Join-Path $RepoDir "dist\deckpower") $key $ipFile $tw
+}
+
+# 7. Demarrage automatique silencieux au login Windows
+Write-Host "[7/7] Configuration du demarrage automatique Windows..." -ForegroundColor Yellow
 $startupDir = [Environment]::GetFolderPath("Startup")
 $vbsPath = Join-Path $startupDir "iPad-StreamDeck.vbs"
 $serverPy = Join-Path $RepoDir "ipad_streamdeck.py"
+$powerPy = Join-Path $RepoDir "ipad_power.py"
 $pythonw = (Get-Command pythonw -ErrorAction SilentlyContinue)
 $exe = if ($pythonw) { $pythonw.Source } else { $py.Source }
 $vbsContent = @"
 Set WshShell = CreateObject("WScript.Shell")
 WshShell.CurrentDirectory = "$RepoDir"
+WshShell.Run """$exe"" ""$powerPy"" wake", 0, True
 WshShell.Run """$exe"" ""$serverPy""", 0, False
 "@
 Set-Content -Path $vbsPath -Value $vbsContent -Encoding ASCII
