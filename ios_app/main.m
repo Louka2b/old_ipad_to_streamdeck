@@ -148,7 +148,11 @@ static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) 
         for (int i = 1; i < SPARK_MAX; i++) _vals[i - 1] = _vals[i];
         _vals[SPARK_MAX - 1] = pct;
     }
-    [self setNeedsDisplay];
+    // Skip CoreGraphics redraw while Monitoring tab is hidden (saves A4/SGX535 GPU!)
+    if (!self.hidden && self.window && self.superview && !self.superview.hidden &&
+        (!self.superview.superview || !self.superview.superview.hidden)) {
+        [self setNeedsDisplay];
+    }
 }
 
 - (void)drawRect:(CGRect)rect {
@@ -434,23 +438,21 @@ static float parseWidgetPercent(NSString *val) {
     [_topHeader addSubview:_statusLabel];
     [_statusLabel release];
 
-    // Mini Terminal button ">_" just to the left of the battery indicator
+    // Clean borderless ">_" terminal icon aligned on the exact baseline as battery & status
     UIButton *termBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    termBtn.frame = CGRectMake(w - 150, 5, 34, 24);
-    termBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.135f blue:0.185f alpha:1.0f];
-    termBtn.layer.cornerRadius = 6.0f;
-    termBtn.layer.borderWidth = 1.0f;
-    termBtn.layer.borderColor = [UIColor colorWithRed:0.25f green:0.78f blue:0.48f alpha:1.0f].CGColor;
-    termBtn.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:13.0f] ?: [UIFont boldSystemFontOfSize:12.0f];
+    termBtn.frame = CGRectMake(w - 136, 7, 28, 22);
+    termBtn.backgroundColor = rootBg;
+    termBtn.opaque = YES;
+    termBtn.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:14.0f] ?: [UIFont boldSystemFontOfSize:13.0f];
     [termBtn setTitle:@">_" forState:UIControlStateNormal];
-    [termBtn setTitleColor:[UIColor colorWithRed:0.35f green:0.92f blue:0.56f alpha:1.0f] forState:UIControlStateNormal];
+    [termBtn setTitleColor:[UIColor colorWithRed:0.35f green:0.90f blue:0.55f alpha:1.0f] forState:UIControlStateNormal];
     [termBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateHighlighted];
     termBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [termBtn addTarget:self action:@selector(onOpenTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
     [_topHeader addSubview:termBtn];
 
     // Battery percentage + flat battery icon on top-right
-    _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 110, 7, 56, 22)];
+    _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 104, 7, 50, 22)];
     _battLabel.backgroundColor = rootBg;
     _battLabel.opaque = YES;
     _battLabel.textAlignment = UITextAlignmentRight;
@@ -1141,11 +1143,19 @@ static float parseWidgetPercent(NSString *val) {
     return YES;
 }
 
+- (void)scrollTermToBottomFast {
+    CGFloat maxY = _termOutput.contentSize.height - _termOutput.bounds.size.height;
+    if (maxY > 0.0f) {
+        [_termOutput setContentOffset:CGPointMake(0.0f, maxY) animated:NO];
+    } else if (_termOutput.contentOffset.y != 0.0f) {
+        [_termOutput setContentOffset:CGPointZero animated:NO];
+    }
+}
+
 - (void)appendTerminalText:(NSString *)chunk {
     if (!chunk || [chunk length] == 0) return;
     [self buildTerminalOverlayIfNeeded];
     if ([chunk hasPrefix:@"\f"]) {
-        // Full 2D VT100 screen frame (animations like sl, clear, fastfetch!)
         [_termBuffer setString:[chunk substringFromIndex:1]];
     } else {
         [_termBuffer appendString:chunk];
@@ -1154,14 +1164,15 @@ static float parseWidgetPercent(NSString *val) {
         }
     }
     _termOutput.text = _termBuffer;
-    if ([_termBuffer length] > 0) {
-        [_termOutput scrollRangeToVisible:NSMakeRange([_termBuffer length] - 1, 1)];
-    }
+    [self scrollTermToBottomFast];
 }
 
 - (void)onKeyboardWillShow:(NSNotification *)note {
     if (!_termOverlay || _termOverlay.hidden) return;
-    CGRect kb = [[[note userInfo] objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    NSDictionary *ui = [note userInfo];
+    CGRect kb = [[ui objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    NSTimeInterval dur = [[ui objectForKey:UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (dur <= 0.0) dur = 0.22;
     CGRect kbLocal = [self.view convertRect:kb fromView:nil];
     CGFloat kbH = kbLocal.size.height;
     CGFloat w = self.view.bounds.size.width;
@@ -1169,24 +1180,32 @@ static float parseWidgetPercent(NSString *val) {
     CGFloat barH = 92.0f;
     CGFloat barY = h - kbH - barH;
     if (barY < 100.0f) barY = 100.0f;
-    [UIView animateWithDuration:0.22 animations:^{
+    [UIView animateWithDuration:dur
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                     animations:^{
         _termInputBar.frame = CGRectMake(0, barY, w, barH);
         _termOutput.frame = CGRectMake(12, 52, w - 24, barY - 54.0f);
+    } completion:^(BOOL finished) {
+        [self scrollTermToBottomFast];
     }];
-    if ([_termBuffer length] > 0) {
-        [_termOutput scrollRangeToVisible:NSMakeRange([_termBuffer length] - 1, 1)];
-    }
 }
 
 - (void)onKeyboardWillHide:(NSNotification *)note {
     if (!_termOverlay) return;
+    NSDictionary *ui = [note userInfo];
+    NSTimeInterval dur = [[ui objectForKey:UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    if (dur <= 0.0) dur = 0.20;
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
     CGFloat barH = 92.0f;
-    [UIView animateWithDuration:0.20 animations:^{
+    [UIView animateWithDuration:dur
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                     animations:^{
         _termInputBar.frame = CGRectMake(0, h - barH, w, barH);
         _termOutput.frame = CGRectMake(12, 52, w - 24, h - 52.0f - barH);
-    }];
+    } completion:nil];
 }
 
 // ---------------------------------------------------------------------------
