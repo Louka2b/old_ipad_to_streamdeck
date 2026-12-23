@@ -33,6 +33,21 @@ if (Get-Command winget -ErrorAction SilentlyContinue) {
     Write-Host "[0/7] winget absent : installe Python, Git, OpenDeck a la main." -ForegroundColor Red
 }
 
+# 0b. Pilote USB Apple : service "Apple Mobile Device Service"
+$svc = Get-Service "Apple Mobile Device Service" -ErrorAction SilentlyContinue
+if (-not $svc -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    Write-Host "    Pilote Apple absent -> installation d'iTunes (winget)..." -ForegroundColor Yellow
+    winget install --id Apple.iTunes -e --silent --accept-package-agreements --accept-source-agreements
+    $svc = Get-Service "Apple Mobile Device Service" -ErrorAction SilentlyContinue
+}
+if ($svc) {
+    Set-Service "Apple Mobile Device Service" -StartupType Automatic
+    if ($svc.Status -ne "Running") { Start-Service "Apple Mobile Device Service" }
+    Write-Host "    Service Apple Mobile Device : actif" -ForegroundColor Green
+} else {
+    Write-Host "    [!] Service Apple absent : USB indisponible (Wi-Fi seulement). Installe iTunes bureau a la main." -ForegroundColor Red
+}
+
 # 1. Verifier Python 3
 $py = Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) {

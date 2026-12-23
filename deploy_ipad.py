@@ -81,6 +81,12 @@ else:
     default_ip = ""
     if os.path.isfile(wifi_ip_file):
         default_ip = open(wifi_ip_file, "r", encoding="utf-8").read().strip()
+    if sys.platform == "win32":
+        try:
+            socket.create_connection(("127.0.0.1", 27015), timeout=1).close()
+            print("  -> Service Apple OK mais aucun iPad en USB : debranche/rebranche, deverrouille l'iPad et appuie sur 'Se fier' si demande.")
+        except Exception:
+            print("  -> Service 'Apple Mobile Device' injoignable : installe iTunes (bureau) ou Apple Devices pour l'USB.")
     print("  -> Aucun iPad USB detecte. Recherche d'iPad compatibles sur le Wi-Fi (SSH port 22)...")
     found = []
     try:
