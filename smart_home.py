@@ -52,6 +52,7 @@ def _default_config():
     return {
         "govee": {"api_key": ""},
         "meross": {"email": "", "password": "", "region": "eu"},
+        "homeassistant": {"url": "", "token": ""},
         "devices": [],
         "automations": {
             "on_boot": {"enabled": True, "actions": []},
@@ -74,6 +75,7 @@ def load_smarthome_config():
             base = _default_config()
             base["govee"].update(data.get("govee") or {})
             base["meross"].update(data.get("meross") or {})
+            base["homeassistant"].update(data.get("homeassistant") or {})
             base["devices"] = data.get("devices") or []
             autos = data.get("automations") or {}
             for k in ("on_boot", "on_shutdown"):
@@ -104,6 +106,7 @@ def get_public_config():
     cfg = load_smarthome_config()
     gkey = cfg["govee"].get("api_key", "")
     mpw = cfg["meross"].get("password", "")
+    hatok = cfg["homeassistant"].get("token", "")
     return {
         "has_meross_lib": HAS_MEROSS,
         "govee": {
@@ -114,6 +117,10 @@ def get_public_config():
             "configured": bool(cfg["meross"].get("email") and mpw),
             "email": cfg["meross"].get("email", ""),
             "region": cfg["meross"].get("region", "eu"),
+        },
+        "homeassistant": {
+            "configured": bool(cfg["homeassistant"].get("url") and hatok),
+            "url": cfg["homeassistant"].get("url", ""),
         },
         "devices": cfg.get("devices", []),
         "automations": cfg.get("automations", _default_config()["automations"]),
@@ -426,6 +433,147 @@ def control_meross(dev, action):
 
 
 # ---------------------------------------------------------------------------
+# Google Home (Routines / Webhooks) & Home Assistant Bridge
+# ---------------------------------------------------------------------------
+def add_google_home_routine(name, on_url, off_url=""):
+    name = (name or "").strip()
+    on_url = (on_url or "").strip()
+    off_url = (off_url or "").strip()
+    if not name or not on_url:
+        return False, "Missing routine name or ON webhook URL", None
+    cfg = load_smarthome_config()
+    dev = {
+        "id": "googlehome:" + uuid.uuid4().hex[:8],
+        "brand": "googlehome",
+        "name": name,
+        "type": "routine",
+        "on_url": on_url,
+        "off_url": off_url,
+        "has_color": False,
+        "has_brightness": False,
+        "snapshots": [],
+        "work_modes": [],
+    }
+    cfg["devices"].append(dev)
+    save_smarthome_config(cfg)
+    return True, f"Added Google Home routine '{name}'", dev
+
+
+def remove_device(device_id):
+    cfg = load_smarthome_config()
+    before = len(cfg["devices"])
+    cfg["devices"] = [d for d in cfg["devices"] if d.get("id") != device_id]
+    if len(cfg["devices"]) == before:
+        return False, "Device not found"
+    save_smarthome_config(cfg)
+    return True, "Device removed"
+
+
+def control_google_home(dev, action):
+    if not requests:
+        return False, "Python 'requests' package is not installed"
+    url = dev.get("on_url", "") if action != "off" else (dev.get("off_url") or dev.get("on_url", ""))
+    if not url:
+        return False, "No webhook URL configured"
+    try:
+        r = requests.post(url, json={"action": action, "device": dev.get("name", "")}, timeout=8)
+        if r.status_code >= 400:
+            r = requests.get(url, timeout=8)
+        if r.status_code >= 400:
+            return False, f"Webhook HTTP {r.status_code}"
+        return True, "OK"
+    except Exception as e:
+        return False, f"Google Home webhook error: {e}"
+
+
+def sync_homeassistant(url=None, token=None):
+    if not requests:
+        return False, "Python 'requests' package is not installed", []
+    cfg = load_smarthome_config()
+    base = ((url or "").strip() or cfg["homeassistant"].get("url", "").strip()).rstrip("/")
+    tok = (token or "").strip() or cfg["homeassistant"].get("token", "").strip()
+    if not base or not tok:
+        return False, "Missing Home Assistant URL or Access Token", []
+    try:
+        r = requests.get(
+            f"{base}/api/states",
+            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+            timeout=10,
+        )
+        if r.status_code != 200:
+            return False, f"Home Assistant HTTP {r.status_code}", []
+        states = r.json()
+    except Exception as e:
+        return False, f"Home Assistant error: {e}", []
+
+    ha_devs = []
+    for st in states:
+        eid = st.get("entity_id", "")
+        domain = eid.split(".", 1)[0] if "." in eid else ""
+        if domain not in ("light", "switch", "scene", "script"):
+            continue
+        attrs = st.get("attributes") or {}
+        name = attrs.get("friendly_name") or eid
+        modes = attrs.get("supported_color_modes") or []
+        has_color = any(m in ("rgb", "rgbw", "rgbww", "hs", "xy") for m in modes)
+        ha_devs.append({
+            "id": f"ha:{eid}",
+            "brand": "homeassistant",
+            "entity_id": eid,
+            "domain": domain,
+            "name": name,
+            "type": domain,
+            "has_color": has_color,
+            "has_brightness": (domain == "light"),
+            "snapshots": [],
+            "work_modes": [],
+        })
+
+    cfg["homeassistant"] = {"url": base, "token": tok}
+    other = [d for d in cfg.get("devices", []) if d.get("brand") != "homeassistant"]
+    cfg["devices"] = other + ha_devs
+    save_smarthome_config(cfg)
+    return True, f"Synced {len(ha_devs)} Home Assistant entity(ies)", ha_devs
+
+
+def control_homeassistant(dev, action, value=None):
+    if not requests:
+        return False, "Python 'requests' package is not installed"
+    cfg = load_smarthome_config()
+    base = cfg["homeassistant"].get("url", "").strip().rstrip("/")
+    tok = cfg["homeassistant"].get("token", "").strip()
+    if not base or not tok:
+        return False, "Missing Home Assistant credentials"
+    eid = dev.get("entity_id", "")
+    domain = dev.get("domain") or (eid.split(".", 1)[0] if "." in eid else "homeassistant")
+    hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+    try:
+        if domain in ("scene", "script"):
+            svc = "turn_on"
+            payload = {"entity_id": eid}
+        elif action == "off":
+            svc = "turn_off"
+            payload = {"entity_id": eid}
+        elif action == "color":
+            svc = "turn_on"
+            rgb_int = _hex_to_int(value)
+            payload = {"entity_id": eid, "rgb_color": [(rgb_int >> 16) & 255, (rgb_int >> 8) & 255, rgb_int & 255]}
+        elif action == "brightness":
+            svc = "turn_on"
+            b = max(1, min(100, int(value if value is not None else 100)))
+            payload = {"entity_id": eid, "brightness_pct": b}
+        else:
+            svc = "turn_on"
+            payload = {"entity_id": eid}
+        r = requests.post(f"{base}/api/services/{domain}/{svc}", headers=hdrs, json=payload, timeout=8)
+        if r.status_code >= 400:
+            return False, f"HA HTTP {r.status_code}: {r.text[:120]}"
+        return True, "OK"
+    except Exception as e:
+        return False, f"Home Assistant error: {e}"
+
+
+# ---------------------------------------------------------------------------
 # Unified Control & Automations
 # ---------------------------------------------------------------------------
 def control_device(device_id, action, value=None):
@@ -433,10 +581,15 @@ def control_device(device_id, action, value=None):
     dev = next((d for d in cfg.get("devices", []) if d.get("id") == device_id), None)
     if not dev:
         return False, f"Device not found: {device_id}"
-    if dev.get("brand") == "govee":
+    brand = dev.get("brand")
+    if brand == "govee":
         return control_govee(dev, action, value)
-    elif dev.get("brand") == "meross":
+    elif brand == "meross":
         return control_meross(dev, action)
+    elif brand == "googlehome":
+        return control_google_home(dev, action)
+    elif brand == "homeassistant":
+        return control_homeassistant(dev, action, value)
     return False, "Unknown brand"
 
 

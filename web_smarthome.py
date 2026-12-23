@@ -115,7 +115,7 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
   <header>
     <div class="title">
       <h1>Smart Home Sync</h1>
-      <span class="badge">Govee + Meross + iPad</span>
+      <span class="badge">Govee + Meross + Google Home + iPad</span>
     </div>
     <a class="nav-link" href="/">← StreamDeck Studio</a>
   </header>
@@ -160,6 +160,40 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
       <div class="row">
         <input id="merossPass" type="password" placeholder="Meross password">
         <button class="btn" onclick="syncMeross()">Sync Meross</button>
+      </div>
+    </div>
+
+    <!-- Google Home Routines (Webhooks) -->
+    <div class="panel">
+      <h2>
+        <span>Google Home Routines</span>
+        <span class="status-pill ok">Webhook</span>
+      </h2>
+      <p class="sub">Google Home has no consumer API key — trigger any Google Home Routine via IFTTT / Voice Monkey / Webhook URL, controllable on Boot, Shutdown &amp; iPad.</p>
+      <label>Routine / Device Name</label>
+      <input id="ghName" type="text" placeholder="e.g. Desk Ambilight Routine">
+      <label>ON Webhook URL</label>
+      <input id="ghOnUrl" type="text" placeholder="https://maker.ifttt.com/trigger/...">
+      <label>OFF Webhook URL (optional)</label>
+      <div class="row">
+        <input id="ghOffUrl" type="text" placeholder="https://maker.ifttt.com/trigger/...">
+        <button class="btn" onclick="addGoogleHome()">Add</button>
+      </div>
+    </div>
+
+    <!-- Home Assistant (Google Home / Matter / Hue / Tuya Bridge) -->
+    <div class="panel">
+      <h2>
+        <span>Home Assistant (Google / Matter)</span>
+        <span id="haStatus" class="status-pill warn">Not synced</span>
+      </h2>
+      <p class="sub">Syncs all Google Home, Matter, Hue, Tapo &amp; Tuya lights/switches/scenes from Home Assistant in 1 click.</p>
+      <label>Home Assistant URL</label>
+      <input id="haUrl" type="text" placeholder="http://homeassistant.local:8123">
+      <label>Long-Lived Access Token</label>
+      <div class="row">
+        <input id="haToken" type="password" placeholder="Paste HA token">
+        <button class="btn" onclick="syncHA()">Sync HA</button>
       </div>
     </div>
   </div>
@@ -238,6 +272,12 @@ async function loadState() {
     document.getElementById('merossEmail').value = d.meross.email || '';
     document.getElementById('merossRegion').value = d.meross.region || 'eu';
   }
+  const hs = document.getElementById('haStatus');
+  if (d.homeassistant && d.homeassistant.configured) {
+    hs.textContent = 'Synced';
+    hs.className = 'status-pill ok';
+    document.getElementById('haUrl').value = d.homeassistant.url || '';
+  }
   document.getElementById('bootEnabled').checked = d.automations.on_boot.enabled;
   document.getElementById('shutEnabled').checked = d.automations.on_shutdown.enabled;
   renderDevices();
@@ -257,7 +297,7 @@ function renderDevices() {
     const card = document.createElement('div');
     card.className = 'dev-card';
     let extra = '';
-    if (dev.brand === 'govee') {
+    if (dev.brand === 'govee' || (dev.brand === 'homeassistant' && dev.has_color)) {
       extra += `
         <div class="chips">
           <div class="chip" style="background:#4FC3F7" title="Light Blue" onclick="ctrl('${dev.id}','color','#4FC3F7')"></div>
@@ -291,6 +331,7 @@ function renderDevices() {
         <div class="row">
           <button class="btn btn-green btn-sm" onclick="ctrl('${dev.id}','on')">ON</button>
           <button class="btn btn-red btn-sm" onclick="ctrl('${dev.id}','off')">OFF</button>
+          ${dev.brand === 'googlehome' ? `<button class="btn btn-ghost btn-sm" onclick="removeDev('${dev.id}')">✕</button>` : ''}
         </div>
       </div>
       ${extra}`;
@@ -336,6 +377,35 @@ async function syncMeross() {
   const r = await api('/api/smarthome/sync/meross', { email, password, region });
   toast(r.message || (r.ok ? 'Synced!' : 'Failed'));
   if (r.ok) { document.getElementById('merossPass').value = ''; loadState(); }
+}
+
+async function addGoogleHome() {
+  const name = document.getElementById('ghName').value.trim();
+  const on_url = document.getElementById('ghOnUrl').value.trim();
+  const off_url = document.getElementById('ghOffUrl').value.trim();
+  const r = await api('/api/smarthome/googlehome/add', { name, on_url, off_url });
+  toast(r.message || (r.ok ? 'Added!' : 'Failed'));
+  if (r.ok) {
+    document.getElementById('ghName').value = '';
+    document.getElementById('ghOnUrl').value = '';
+    document.getElementById('ghOffUrl').value = '';
+    loadState();
+  }
+}
+
+async function removeDev(id) {
+  const r = await api('/api/smarthome/device/remove', { device_id: id });
+  toast(r.message || 'Removed');
+  loadState();
+}
+
+async function syncHA() {
+  const url = document.getElementById('haUrl').value.trim();
+  const token = document.getElementById('haToken').value.trim();
+  toast('Syncing Home Assistant...');
+  const r = await api('/api/smarthome/sync/homeassistant', { url, token });
+  toast(r.message || (r.ok ? 'Synced!' : 'Failed'));
+  if (r.ok) { document.getElementById('haToken').value = ''; loadState(); }
 }
 
 function renderAutomations() {
