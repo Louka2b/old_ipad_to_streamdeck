@@ -877,11 +877,40 @@ static float parseWidgetPercent(NSString *val) {
     [self sendFrameType:MSG_SHUTDOWN_CONFIRM payload:NULL length:0];
 }
 
+// Dynamically register bundled TTF fonts into CoreText at runtime (works 100% on iOS 5.1.1 without uicache!)
+static void registerBundledFontsOnce(void) {
+    static BOOL done = NO;
+    if (done) return;
+    done = YES;
+    typedef BOOL (*RegFontFn)(CGFontRef, CFErrorRef *);
+    void *ct = dlopen("/System/Library/Frameworks/CoreText.framework/CoreText", RTLD_LAZY);
+    if (!ct) return;
+    RegFontFn fnReg = (RegFontFn)dlsym(ct, "CTFontManagerRegisterGraphicsFont");
+    if (!fnReg) return;
+    NSString *resDir = [[NSBundle mainBundle] resourcePath];
+    NSArray *files = [NSArray arrayWithObjects:@"JetBrainsMonoNLNFM-Regular.ttf", @"NotoSansSymbols2-Regular.ttf", nil];
+    for (NSString *fn in files) {
+        NSString *full = [resDir stringByAppendingPathComponent:fn];
+        CGDataProviderRef dp = CGDataProviderCreateWithFilename([full UTF8String]);
+        if (dp) {
+            CGFontRef cgFont = CGFontCreateWithDataProvider(dp);
+            if (cgFont) {
+                CFErrorRef err = NULL;
+                fnReg(cgFont, &err);
+                if (err) CFRelease(err);
+                CGFontRelease(cgFont);
+            }
+            CGDataProviderRelease(dp);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Interactive PC Bash Terminal Overlay (triggered by ">_" in top bar)
 // ---------------------------------------------------------------------------
 - (void)buildTerminalOverlayIfNeeded {
     if (_termOverlay) return;
+    registerBundledFontsOnce();
     CGRect b = self.view.bounds;
     CGFloat w = b.size.width;
     CGFloat h = b.size.height;
@@ -975,7 +1004,7 @@ static float parseWidgetPercent(NSString *val) {
     _termOutput.backgroundColor = termBg;
     _termOutput.opaque = YES;
     _termOutput.editable = NO;
-    _termOutput.font = [UIFont fontWithName:@"JetBrainsMonoNL-Medium" size:14.0f]
+    _termOutput.font = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:14.0f]
         ?: [UIFont fontWithName:@"Courier" size:14.0f];
     _termOutput.textColor = [UIColor colorWithRed:0.89f green:0.93f blue:0.97f alpha:1.0f];
     _termOutput.text = @"";
@@ -1041,7 +1070,7 @@ static float parseWidgetPercent(NSString *val) {
     _termField = [[UITextField alloc] initWithFrame:CGRectMake(38, 44, w - 162, 38)];
     _termField.backgroundColor = termBg;
     _termField.textColor = [UIColor whiteColor];
-    _termField.font = [UIFont fontWithName:@"JetBrainsMonoNL-Medium" size:15.0f]
+    _termField.font = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:15.0f]
         ?: [UIFont fontWithName:@"Courier" size:15.0f];
     _termField.borderStyle = UITextBorderStyleNone;
     _termField.layer.cornerRadius = 9.0f;

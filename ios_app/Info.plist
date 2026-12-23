@@ -41,7 +41,8 @@
   <true/>
   <key>UIAppFonts</key>
   <array>
-    <string>JetBrainsMonoNL-Medium.ttf</string>
+    <string>JetBrainsMonoNLNFM-Regular.ttf</string>
+    <string>NotoSansSymbols2-Regular.ttf</string>
   </array>
   <key>UISupportedInterfaceOrientations~ipad</key>
   <array>
