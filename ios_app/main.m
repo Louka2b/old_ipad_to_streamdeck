@@ -64,6 +64,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_CIDER_JUMP       0x1E
 #define MSG_OD_NEED_IMG      0x1F
 #define MSG_OD_HAVE_HASHES   0x20
+#define MSG_HAVE_ASSETS      0x21
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -639,7 +640,8 @@ static float parseWidgetPercent(NSString *val) {
     NSMutableDictionary *_odImages;     // NSNumber(pos) -> UIImage
     NSMutableDictionary *_odImgCache;   // NSNumber(uint64 hash) -> pre-rounded UIImage (LRU 128)
     NSMutableArray *_odImgCacheOrder;
-    NSString *_odDiskCacheDir;          // Persistent disk icon cache on iPad flash storage!
+    NSString *_odDiskCacheDir;          // Persistent Documents/ipad_deck_cache/od_icons (never purged!)
+    NSString *_assetDiskCacheDir;       // Persistent Documents/ipad_deck_cache/assets (app icons, Discord PPs, Cider covers!)
     NSMutableDictionary *_assetImages;  // NSString(path) -> UIImage
     NSMutableDictionary *_odButtons;    // NSNumber(pos) -> UIButton
     NSMutableDictionary *_widgetLabels; // NSNumber(btnIdx) -> UILabel
@@ -673,11 +675,26 @@ static float parseWidgetPercent(NSString *val) {
         _odImages = [[NSMutableDictionary alloc] init];
         _odImgCache = [[NSMutableDictionary alloc] initWithCapacity:OD_IMG_CACHE_MAX];
         _odImgCacheOrder = [[NSMutableArray alloc] initWithCapacity:OD_IMG_CACHE_MAX];
-        NSArray *cdirs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-        NSString *cbase = ([cdirs count] > 0) ? [cdirs objectAtIndex:0] : NSTemporaryDirectory();
-        _odDiskCacheDir = [[cbase stringByAppendingPathComponent:@"od_icons"] retain];
-        [[NSFileManager defaultManager] createDirectoryAtPath:_odDiskCacheDir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSArray *ddirs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSString *dbase = ([ddirs count] > 0) ? [ddirs objectAtIndex:0] : NSTemporaryDirectory();
+        NSString *cacheRoot = [dbase stringByAppendingPathComponent:@"ipad_deck_cache"];
+        _odDiskCacheDir = [[cacheRoot stringByAppendingPathComponent:@"od_icons"] retain];
+        _assetDiskCacheDir = [[cacheRoot stringByAppendingPathComponent:@"assets"] retain];
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm createDirectoryAtPath:_odDiskCacheDir withIntermediateDirectories:YES attributes:nil error:nil];
+        [fm createDirectoryAtPath:_assetDiskCacheDir withIntermediateDirectories:YES attributes:nil error:nil];
         _assetImages = [[NSMutableDictionary alloc] init];
+        // Pre-load saved app icons & Discord avatars from 32GB flash storage into RAM!
+        NSArray *savedAssets = [fm contentsOfDirectoryAtPath:_assetDiskCacheDir error:nil];
+        for (NSString *fn in savedAssets) {
+            if (![fn hasSuffix:@".img"]) continue;
+            NSString *origKey = [[fn substringToIndex:[fn length] - 4] stringByReplacingOccurrencesOfString:@"__" withString:@":"];
+            NSData *ad = [NSData dataWithContentsOfFile:[_assetDiskCacheDir stringByAppendingPathComponent:fn]];
+            if (ad) {
+                UIImage *im = [UIImage imageWithData:ad];
+                if (im) [_assetImages setObject:im forKey:origKey];
+            }
+        }
         _odButtons = [[NSMutableDictionary alloc] init];
         _widgetLabels = [[NSMutableDictionary alloc] init];
         _widgetSubLabels = [[NSMutableDictionary alloc] init];
@@ -714,6 +731,7 @@ static float parseWidgetPercent(NSString *val) {
     [_odImgCache release];
     [_odImgCacheOrder release];
     [_odDiskCacheDir release];
+    [_assetDiskCacheDir release];
     [_assetImages release];
     [_odButtons release];
     [_widgetLabels release];
@@ -3439,7 +3457,7 @@ static int recv_exact(int fd, void *buf, size_t n) {
             _clientSock = cli;
             pthread_mutex_unlock(&_sockMutex);
 
-            // Immediately advertise all icon hashes already saved on iPad disk so PC sends 9-byte refs!
+            // Immediately advertise all cached OpenDeck icon hashes + asset keys saved on iPad's 32GB flash!
             {
                 NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:_odDiskCacheDir error:nil];
                 if ([files count] > 0) {
@@ -3457,6 +3475,21 @@ static int recv_exact(int fd, void *buf, size_t n) {
                     }
                     if ([hPayload length] > 0) {
                         [self sendFrameType:MSG_OD_HAVE_HASHES payload:[hPayload bytes] length:(uint32_t)[hPayload length]];
+                    }
+                }
+                NSArray *afiles = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:_assetDiskCacheDir error:nil];
+                if ([afiles count] > 0) {
+                    NSMutableString *keysStr = [NSMutableString stringWithCapacity:[afiles count] * 24];
+                    for (NSString *fn in afiles) {
+                        if ([fn hasSuffix:@".img"]) {
+                            NSString *k = [[fn substringToIndex:[fn length] - 4] stringByReplacingOccurrencesOfString:@"__" withString:@":"];
+                            if ([keysStr length] > 0) [keysStr appendString:@"\n"];
+                            [keysStr appendString:k];
+                        }
+                    }
+                    if ([keysStr length] > 0) {
+                        NSData *kd = [keysStr dataUsingEncoding:NSUTF8StringEncoding];
+                        [self sendFrameType:MSG_HAVE_ASSETS payload:[kd bytes] length:(uint32_t)[kd length]];
                     }
                 }
             }
@@ -3610,6 +3643,14 @@ static int recv_exact(int fd, void *buf, size_t n) {
                     if ((uint32_t)(2 + nameLen) < len) {
                         NSString *assetName = [[NSString alloc] initWithBytes:bytes + 2 length:nameLen encoding:NSUTF8StringEncoding];
                         NSData *imgData = [buf subdataWithRange:NSMakeRange(2 + nameLen, len - 2 - nameLen)];
+                        // Persist app icons, Discord PPs, and Cider queue covers on iPad's 32GB flash!
+                        if (assetName && ([assetName hasPrefix:@"appicon:"] || [assetName hasPrefix:@"dcavatar:"] || [assetName hasPrefix:@"cqart:"])) {
+                            NSString *safeFn = [[assetName stringByReplacingOccurrencesOfString:@":" withString:@"__"] stringByAppendingString:@".img"];
+                            NSString *apath = [_assetDiskCacheDir stringByAppendingPathComponent:safeFn];
+                            if (![[NSFileManager defaultManager] fileExistsAtPath:apath]) {
+                                [imgData writeToFile:apath atomically:NO];
+                            }
+                        }
                         UIImage *img = [[UIImage imageWithData:imgData] retain];
                         if (assetName && img) {
                             dispatch_async(dispatch_get_main_queue(), ^{

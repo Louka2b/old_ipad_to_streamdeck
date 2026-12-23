@@ -80,6 +80,7 @@ MSG_CLIPBOARD_SELECT = 0x1D
 MSG_CIDER_JUMP = 0x1E
 MSG_OD_NEED_IMG = 0x1F
 MSG_OD_HAVE_HASHES = 0x20
+MSG_HAVE_ASSETS = 0x21
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -325,7 +326,7 @@ class USBDeckBridge:
                             for h in new_hashes:
                                 self._od_sent_hashes[h] = True
                                 self._od_sent_hashes.move_to_end(h)
-                                if len(self._od_sent_hashes) > 256:
+                                if len(self._od_sent_hashes) > 2000:
                                     self._od_sent_hashes.popitem(last=False)
                         except Exception:
                             self._drop_connection()
@@ -476,6 +477,14 @@ class USBDeckBridge:
                         for i in range(cnt):
                             h = struct.unpack(">Q", payload[i * 8:(i + 1) * 8])[0]
                             self._od_sent_hashes[h] = True
+                elif msg_type == MSG_HAVE_ASSETS and len(payload) > 0:
+                    try:
+                        keys = payload.decode("utf-8", "ignore").split("\n")
+                        for k in keys:
+                            if k:
+                                self._sent_app_icons.add(k)
+                    except Exception:
+                        pass
                 elif msg_type == MSG_OD_NEED_IMG and len(payload) >= 9:
                     pos = payload[0]
                     h = struct.unpack(">Q", payload[1:9])[0]
