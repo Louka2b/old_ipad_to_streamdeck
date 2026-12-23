@@ -476,7 +476,7 @@ static float parseWidgetPercent(NSString *val) {
     UISlider *_brightSlider;
     UILabel *_ipadBrightValLabel;
     UISlider *_ipadBrightSlider;
-    UIView *_sinksContainer;
+    UIScrollView *_sinksContainer;
     NSArray *_audioSinks;
     NSArray *_mixerApps;
     NSDictionary *_discordVoice;
@@ -1964,7 +1964,9 @@ static void registerBundledFontsOnce(void) {
     [_screenPanel addSubview:auTitle];
     [auTitle release];
 
-    _sinksContainer = [[UIView alloc] initWithFrame:CGRectMake(20, 322, pw - 40, ph - 338)];
+    _sinksContainer = [[UIScrollView alloc] initWithFrame:CGRectMake(20, 322, pw - 40, ph - 338)];
+    _sinksContainer.alwaysBounceVertical = YES;
+    _sinksContainer.showsVerticalScrollIndicator = YES;
     _sinksContainer.backgroundColor = panelBg;
     _sinksContainer.opaque = YES;
     [_screenPanel addSubview:_sinksContainer];
@@ -1975,7 +1977,8 @@ static void registerBundledFontsOnce(void) {
     for (UIView *v in [_sinksContainer subviews]) [v removeFromSuperview];
     if (![_audioSinks isKindOfClass:[NSArray class]] || [_audioSinks count] == 0) return;
 
-    NSInteger count = MIN((NSInteger)[_audioSinks count], 6);
+    NSInteger count = (NSInteger)[_audioSinks count];
+    _sinksContainer.contentSize = CGSizeMake(_sinksContainer.bounds.size.width, count * (44.0f + 10.0f));
     CGFloat cw = _sinksContainer.bounds.size.width;
     CGFloat gap = 10.0f;
     CGFloat bh = 44.0f;
@@ -2001,7 +2004,7 @@ static void registerBundledFontsOnce(void) {
             sb.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.24f alpha:1.0f];
             sb.layer.borderColor = [UIColor colorWithRed:0.24f green:0.29f blue:0.38f alpha:1.0f].CGColor;
         }
-        [sb addTarget:self action:@selector(onAudioSinkTap:) forControlEvents:UIControlEventTouchDown];
+        [sb addTarget:self action:@selector(onAudioSinkTap:) forControlEvents:UIControlEventTouchUpInside];
         [_sinksContainer addSubview:sb];
     }
 }
