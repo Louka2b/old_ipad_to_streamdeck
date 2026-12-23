@@ -264,10 +264,9 @@ class OpenDeckBridge:
         self.registered = True
         time.sleep(0.15)
         self.send_ws({
-            "event": "switchToProfile",
-            "context": self.plugin_uuid,
+            "event": "switchProfile",
             "device": self.device_id,
-            "payload": {"profile": "Default"},
+            "profile": "Default",
         })
         time.sleep(0.08)
         self.send_ws({"event": "rerenderImages", "payload": self.device_id})
@@ -354,10 +353,9 @@ class OpenDeckBridge:
                         elif etype == "switchProfile":
                             prof = ev.get("profile") or "Default"
                             self.send_ws({
-                                "event": "switchToProfile",
-                                "context": self.plugin_uuid,
+                                "event": "switchProfile",
                                 "device": self.device_id,
-                                "payload": {"profile": prof},
+                                "profile": prof,
                             })
                         elif etype == "refreshObsProfile":
                             # Force obs-tools willAppear on all OBS keys once OBS WebSocket comes online
@@ -368,9 +366,9 @@ class OpenDeckBridge:
                                     pf = os.path.expanduser("~/.config/opendeck/profiles/ip-ipad1.json")
                                 cur = json.load(open(pf, "r", encoding="utf-8")).get("selected_profile", "")
                                 if cur.lower() == "obs":
-                                    self.send_ws({"event": "switchToProfile", "context": self.plugin_uuid, "device": self.device_id, "payload": {"profile": "Default"}})
+                                    self.send_ws({"event": "switchProfile", "device": self.device_id, "profile": "Default"})
                                     time.sleep(0.15)
-                                    self.send_ws({"event": "switchToProfile", "context": self.plugin_uuid, "device": self.device_id, "payload": {"profile": cur}})
+                                    self.send_ws({"event": "switchProfile", "device": self.device_id, "profile": cur})
                             except Exception:
                                 self.send_ws({"event": "rerenderImages", "payload": self.device_id})
                         elif etype == "resize":
