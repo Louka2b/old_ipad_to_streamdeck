@@ -1399,29 +1399,68 @@ def _init_usb_bridge():
             subprocess.run(["systemctl", "poweroff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=_run, daemon=True).start()
 
-    # Interactive PC bash PTY with real 28x96 VT100 virtual screen buffer (handles sl, fastfetch, clear, ls!)
+    # Interactive PC bash/fish PTY with real 28x96 xterm-256color + TrueColor VT100 screen buffer
+    _ANSI16 = {
+        30: "484F58", 31: "F87171", 32: "4ADE80", 33: "FACC15",
+        34: "60A5FA", 35: "C084FC", 36: "22D3EE", 37: "E6EDF3",
+        90: "8B949E", 91: "FCA5A5", 92: "86EFAC", 93: "FDE047",
+        94: "93C5FD", 95: "D8B4FE", 96: "67E8F9", 97: "FFFFFF",
+    }
+
+    def _ansi256_hex(n):
+        if n < 8:
+            return _ANSI16[30 + n]
+        if n < 16:
+            return _ANSI16[90 + (n - 8)]
+        if n < 232:
+            n -= 16
+            b = n % 6
+            g = (n // 6) % 6
+            r = n // 36
+            lvl = (0, 95, 135, 175, 215, 255)
+            return f"{lvl[r]:02X}{lvl[g]:02X}{lvl[b]:02X}"
+        v = 8 + (n - 232) * 10
+        return f"{v:02X}{v:02X}{v:02X}"
+
     class _PCTerminal:
         ROWS = 28
         COLS = 96
+        DEF_FG = "E6EDF3"
 
         def __init__(self):
             self.lock = threading.Lock()
             self.master_fd = None
             self.proc = None
-            self.grid = [[" "] * self.COLS for _ in range(self.ROWS)]
+            self.fg = self.DEF_FG
+            self.grid = [[(" ", self.DEF_FG)] * self.COLS for _ in range(self.ROWS)]
             self.scrollback = []
             self.r = 0
             self.c = 0
-            self._esc_state = 0  # 0=normal, 1=ESC, 2=CSI, 3=OSC
+            self._esc_state = 0  # 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=charset
             self._esc_buf = ""
             self._dirty = False
 
+        def _encode_row(self, row):
+            end = self.COLS
+            while end > 0 and row[end - 1][0] == " ":
+                end -= 1
+            if end == 0:
+                return ""
+            out = []
+            cur_col = self.DEF_FG
+            for ch, col in row[:end]:
+                if col != cur_col:
+                    out.append("\x1b" + col)
+                    cur_col = col
+                out.append(ch)
+            return "".join(out)
+
         def _scroll_up(self):
-            top = "".join(self.grid.pop(0)).rstrip()
+            top = self._encode_row(self.grid.pop(0))
             self.scrollback.append(top)
-            if len(self.scrollback) > 120:
-                self.scrollback = self.scrollback[-120:]
-            self.grid.append([" "] * self.COLS)
+            if len(self.scrollback) > 80:
+                self.scrollback = self.scrollback[-80:]
+            self.grid.append([(" ", self.DEF_FG)] * self.COLS)
 
         def _put_char(self, ch):
             if ch == "\r":
@@ -1443,12 +1482,59 @@ def _init_usb_bridge():
                     if self.r >= self.ROWS:
                         self.r = self.ROWS - 1
                         self._scroll_up()
-                self.grid[self.r][self.c] = ch
+                self.grid[self.r][self.c] = (ch, self.fg)
                 self.c += 1
 
+        def _handle_sgr(self, parts):
+            if not parts:
+                self.fg = self.DEF_FG
+                return
+            i = 0
+            n = len(parts)
+            while i < n:
+                p = parts[i]
+                if p == 0 or p == 39:
+                    self.fg = self.DEF_FG
+                elif p in _ANSI16:
+                    self.fg = _ANSI16[p]
+                elif p == 38 and i + 1 < n:
+                    if parts[i + 1] == 5 and i + 2 < n:
+                        self.fg = _ansi256_hex(max(0, min(255, parts[i + 2])))
+                        i += 2
+                    elif parts[i + 1] == 2 and i + 4 < n:
+                        r = max(0, min(255, parts[i + 2]))
+                        g = max(0, min(255, parts[i + 3]))
+                        b = max(0, min(255, parts[i + 4]))
+                        self.fg = f"{r:02X}{g:02X}{b:02X}"
+                        i += 4
+                elif p == 48 and i + 1 < n:
+                    # Skip background extended color params
+                    if parts[i + 1] == 5 and i + 2 < n:
+                        i += 2
+                    elif parts[i + 1] == 2 and i + 4 < n:
+                        i += 4
+                i += 1
+
         def _handle_csi(self, seq, cmd):
-            parts = [int(p) if p.isdigit() else 0 for p in seq.lstrip("?>").split(";")] if seq else []
-            if cmd in ("H", "f"):
+            raw_parts = seq.lstrip("?>=").split(";") if seq else []
+            parts = [int(p) if p.isdigit() else 0 for p in raw_parts]
+            if cmd == "m":
+                self._handle_sgr(parts)
+            elif cmd == "n" and parts and parts[0] == 6:
+                # CRITICAL for fish/starship: reply immediately to DSR cursor position query!
+                if self.master_fd is not None:
+                    try:
+                        os.write(self.master_fd, f"\x1b[{self.r + 1};{self.c + 1}R".encode("ascii"))
+                    except OSError:
+                        pass
+            elif cmd == "c" and (not seq or seq == "0"):
+                # Reply to Primary Device Attributes query so fish never stalls!
+                if self.master_fd is not None:
+                    try:
+                        os.write(self.master_fd, b"\x1b[?1;2c")
+                    except OSError:
+                        pass
+            elif cmd in ("H", "f"):
                 row = (parts[0] if len(parts) >= 1 and parts[0] > 0 else 1) - 1
                 col = (parts[1] if len(parts) >= 2 and parts[1] > 0 else 1) - 1
                 self.r = max(0, min(self.ROWS - 1, row))
@@ -1456,26 +1542,26 @@ def _init_usb_bridge():
             elif cmd == "J":
                 mode = parts[0] if parts else 0
                 if mode in (2, 3):
-                    self.grid = [[" "] * self.COLS for _ in range(self.ROWS)]
+                    self.grid = [[(" ", self.DEF_FG)] * self.COLS for _ in range(self.ROWS)]
                     if mode == 3:
                         self.scrollback.clear()
                     self.r = 0
                     self.c = 0
                 elif mode == 0:
                     for x in range(self.c, self.COLS):
-                        self.grid[self.r][x] = " "
+                        self.grid[self.r][x] = (" ", self.DEF_FG)
                     for y in range(self.r + 1, self.ROWS):
-                        self.grid[y] = [" "] * self.COLS
+                        self.grid[y] = [(" ", self.DEF_FG)] * self.COLS
             elif cmd == "K":
                 mode = parts[0] if parts else 0
                 if mode == 0:
                     for x in range(self.c, self.COLS):
-                        self.grid[self.r][x] = " "
+                        self.grid[self.r][x] = (" ", self.DEF_FG)
                 elif mode == 1:
                     for x in range(0, self.c + 1):
-                        self.grid[self.r][x] = " "
+                        self.grid[self.r][x] = (" ", self.DEF_FG)
                 elif mode == 2:
-                    self.grid[self.r] = [" "] * self.COLS
+                    self.grid[self.r] = [(" ", self.DEF_FG)] * self.COLS
             elif cmd == "A":
                 n = parts[0] if (parts and parts[0] > 0) else 1
                 self.r = max(0, self.r - n)
@@ -1488,6 +1574,9 @@ def _init_usb_bridge():
             elif cmd == "D":
                 n = parts[0] if (parts and parts[0] > 0) else 1
                 self.c = max(0, self.c - n)
+            elif cmd == "G":
+                col = (parts[0] if (parts and parts[0] > 0) else 1) - 1
+                self.c = max(0, min(self.COLS - 1, col))
 
         def _feed(self, text):
             for ch in text:
@@ -1524,8 +1613,7 @@ def _init_usb_bridge():
             self._dirty = True
 
         def _render_screen(self):
-            lines = ["".join(row).rstrip() for row in self.grid]
-            # Trim trailing empty lines at the bottom of the screen
+            lines = [self._encode_row(row) for row in self.grid]
             while len(lines) > 1 and lines[-1] == "":
                 lines.pop()
             all_lines = self.scrollback[-40:] + lines
@@ -1546,8 +1634,9 @@ def _init_usb_bridge():
             except Exception:
                 pass
             env = os.environ.copy()
-            env["TERM"] = "vt100"
-            env["PS1"] = r"[\w] $ "
+            env["TERM"] = "xterm-256color"
+            env["COLORTERM"] = "truecolor"
+            env["PS1"] = r"\[\e[32m\][\w]\[\e[0m\] $ "
             env["PROMPT_COMMAND"] = ""
             env["COLUMNS"] = str(self.COLS)
             env["LINES"] = str(self.ROWS)
@@ -1567,7 +1656,7 @@ def _init_usb_bridge():
             last_push = 0.0
             while True:
                 try:
-                    rlist, _, _ = select.select([fd], [], [], 0.04)
+                    rlist, _, _ = select.select([fd], [], [], 0.03)
                     if rlist:
                         chunk = os.read(fd, 8192)
                         if not chunk:
@@ -1577,7 +1666,7 @@ def _init_usb_bridge():
                     now = time.monotonic()
                     screen = None
                     with self.lock:
-                        if self._dirty and (now - last_push >= 0.05 or not rlist):
+                        if self._dirty and (now - last_push >= 0.04 or not rlist):
                             self._dirty = False
                             last_push = now
                             screen = self._render_screen()
@@ -1593,13 +1682,12 @@ def _init_usb_bridge():
                 self._ensure_started()
                 try:
                     if data_bytes == b"\x00":
-                        # Open-ping: immediately push current screen snapshot
                         if USB_BRIDGE is not None:
                             USB_BRIDGE.push_term_out(self._render_screen().encode("utf-8"))
                         return
                     if data_bytes == b"\x0c":
                         self.scrollback.clear()
-                        self.grid = [[" "] * self.COLS for _ in range(self.ROWS)]
+                        self.grid = [[(" ", self.DEF_FG)] * self.COLS for _ in range(self.ROWS)]
                         self.r = 0
                         self.c = 0
                         os.write(self.master_fd, b"\n")

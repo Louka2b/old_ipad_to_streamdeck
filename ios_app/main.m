@@ -189,6 +189,110 @@ static void aqPushPCM(const void *data, uint32_t len) {
 }
 
 // ---------------------------------------------------------------------------
+// Ultra-fast 60 FPS CoreGraphics ANSI-Color Terminal Canvas (no WebKit lag!)
+// Renders lines with embedded \x1b<RRGGBB> color tags directly on iOS 5.1.1!
+// ---------------------------------------------------------------------------
+@interface TerminalCanvasView : UIView {
+    NSArray *_lines;
+    UIFont *_font;
+    CGFloat _lineH;
+    UIColor *_defaultColor;
+}
+- (id)initWithFrame:(CGRect)frame font:(UIFont *)font bgColor:(UIColor *)bg;
+- (CGFloat)setEncodedText:(NSString *)text minHeight:(CGFloat)minH;
+@end
+
+@implementation TerminalCanvasView
+
+- (id)initWithFrame:(CGRect)frame font:(UIFont *)font bgColor:(UIColor *)bg {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = bg;
+        self.opaque = YES;
+        self.userInteractionEnabled = NO;
+        _font = [font retain];
+        _lineH = 19.0f;
+        _defaultColor = [[UIColor colorWithRed:0.902f green:0.929f blue:0.953f alpha:1.0f] retain];
+        _lines = [[NSArray alloc] init];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_lines release];
+    [_font release];
+    [_defaultColor release];
+    [super dealloc];
+}
+
+- (CGFloat)setEncodedText:(NSString *)text minHeight:(CGFloat)minH {
+    [_lines release];
+    _lines = [[text componentsSeparatedByString:@"\n"] retain];
+    CGFloat needed = 12.0f + [_lines count] * _lineH + 12.0f;
+    CGFloat h = MAX(minH, needed);
+    if (fabsf(self.frame.size.height - h) > 0.5f) {
+        CGRect f = self.frame;
+        f.size.height = h;
+        self.frame = f;
+    }
+    [self setNeedsDisplay];
+    return h;
+}
+
+static inline int hexNibble(unichar c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return 0;
+}
+
+- (void)drawRect:(CGRect)rect {
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) return;
+    [self.backgroundColor setFill];
+    CGContextFillRect(ctx, rect);
+
+    NSInteger total = (NSInteger)[_lines count];
+    if (total == 0) return;
+
+    NSInteger firstRow = MAX(0, (NSInteger)floorf((rect.origin.y - 8.0f) / _lineH));
+    NSInteger lastRow = MIN(total - 1, (NSInteger)ceilf((rect.origin.y + rect.size.height) / _lineH));
+
+    for (NSInteger r = firstRow; r <= lastRow; r++) {
+        NSString *line = [_lines objectAtIndex:r];
+        NSUInteger len = [line length];
+        if (len == 0) continue;
+        CGFloat y = 6.0f + r * _lineH;
+        CGFloat x = 4.0f;
+        UIColor *curCol = _defaultColor;
+        NSUInteger pos = 0;
+
+        while (pos < len) {
+            NSRange esc = [line rangeOfString:@"\x1b" options:0 range:NSMakeRange(pos, len - pos)];
+            NSUInteger segEnd = (esc.location == NSNotFound) ? len : esc.location;
+            if (segEnd > pos) {
+                NSString *seg = [line substringWithRange:NSMakeRange(pos, segEnd - pos)];
+                [curCol setFill];
+                CGSize sz = [seg drawAtPoint:CGPointMake(x, y) withFont:_font];
+                x += sz.width;
+            }
+            if (esc.location == NSNotFound) break;
+            if (esc.location + 7 <= len) {
+                int r8 = (hexNibble([line characterAtIndex:esc.location + 1]) << 4) | hexNibble([line characterAtIndex:esc.location + 2]);
+                int g8 = (hexNibble([line characterAtIndex:esc.location + 3]) << 4) | hexNibble([line characterAtIndex:esc.location + 4]);
+                int b8 = (hexNibble([line characterAtIndex:esc.location + 5]) << 4) | hexNibble([line characterAtIndex:esc.location + 6]);
+                curCol = [UIColor colorWithRed:r8 / 255.0f green:g8 / 255.0f blue:b8 / 255.0f alpha:1.0f];
+                pos = esc.location + 7;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+@end
+
+// ---------------------------------------------------------------------------
 // Ultra-lightweight CoreGraphics Live Sparkline Graph (30 samples, 0 allocs)
 // ---------------------------------------------------------------------------
 #define SPARK_MAX 30
@@ -346,7 +450,8 @@ static float parseWidgetPercent(NSString *val) {
     UIView *_clockOverlay;
     UIView *_shutdownOverlay;
     UIView *_termOverlay;
-    UITextView *_termOutput;
+    UIScrollView *_termScroll;
+    TerminalCanvasView *_termCanvas;
     UIView *_termInputBar;
     UITextField *_termField;
     NSMutableString *_termBuffer;
@@ -1087,18 +1192,22 @@ static void registerBundledFontsOnce(void) {
     [hdrSep release];
     [hdr release];
 
-    // Output console area with clean margins
+    // Output console area with native 60 FPS CoreGraphics ANSI-color canvas (zero WebKit lag!)
     CGFloat barH = 92.0f; // 36px quick pills + 56px command input
-    _termOutput = [[UITextView alloc] initWithFrame:CGRectMake(12, 52, w - 24, h - 52 - barH)];
-    _termOutput.backgroundColor = termBg;
-    _termOutput.opaque = YES;
-    _termOutput.editable = NO;
-    _termOutput.font = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:14.0f]
+    UIFont *termFont = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:14.0f]
         ?: [UIFont fontWithName:@"Courier" size:14.0f];
-    _termOutput.textColor = [UIColor colorWithRed:0.89f green:0.93f blue:0.97f alpha:1.0f];
-    _termOutput.text = @"";
-    [_termOverlay addSubview:_termOutput];
-    [_termOutput release];
+
+    _termScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 52, w - 24, h - 52 - barH)];
+    _termScroll.backgroundColor = termBg;
+    _termScroll.opaque = YES;
+    [_termOverlay addSubview:_termScroll];
+    [_termScroll release];
+
+    _termCanvas = [[TerminalCanvasView alloc] initWithFrame:CGRectMake(0, 0, w - 24, h - 52 - barH)
+                                                       font:termFont
+                                                    bgColor:termBg];
+    [_termScroll addSubview:_termCanvas];
+    [_termCanvas release];
 
     // Bottom bar: quick shortcut pills + clean command input (slides smoothly above keyboard)
     _termInputBar = [[UIView alloc] initWithFrame:CGRectMake(0, h - barH, w, barH)];
@@ -1228,7 +1337,8 @@ static void registerBundledFontsOnce(void) {
 
 - (void)onTermClear {
     [_termBuffer setString:@""];
-    _termOutput.text = @"";
+    CGFloat h = [_termCanvas setEncodedText:@"" minHeight:_termScroll.bounds.size.height];
+    _termScroll.contentSize = CGSizeMake(_termScroll.bounds.size.width, h);
     uint8_t ff = 0x0C;
     [self sendFrameType:MSG_TERM_IN payload:&ff length:1];
 }
@@ -1262,11 +1372,11 @@ static void registerBundledFontsOnce(void) {
 }
 
 - (void)scrollTermToBottomFast {
-    CGFloat maxY = _termOutput.contentSize.height - _termOutput.bounds.size.height;
+    CGFloat maxY = _termScroll.contentSize.height - _termScroll.bounds.size.height;
     if (maxY > 0.0f) {
-        [_termOutput setContentOffset:CGPointMake(0.0f, maxY) animated:NO];
-    } else if (_termOutput.contentOffset.y != 0.0f) {
-        [_termOutput setContentOffset:CGPointZero animated:NO];
+        [_termScroll setContentOffset:CGPointMake(0.0f, maxY) animated:NO];
+    } else if (_termScroll.contentOffset.y != 0.0f) {
+        [_termScroll setContentOffset:CGPointZero animated:NO];
     }
 }
 
@@ -1281,7 +1391,8 @@ static void registerBundledFontsOnce(void) {
             [_termBuffer deleteCharactersInRange:NSMakeRange(0, [_termBuffer length] - 12288)];
         }
     }
-    _termOutput.text = _termBuffer;
+    CGFloat ch = [_termCanvas setEncodedText:_termBuffer minHeight:_termScroll.bounds.size.height];
+    _termScroll.contentSize = CGSizeMake(_termScroll.bounds.size.width, ch);
     [self scrollTermToBottomFast];
 }
 
@@ -1303,7 +1414,7 @@ static void registerBundledFontsOnce(void) {
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                      animations:^{
         _termInputBar.frame = CGRectMake(0, barY, w, barH);
-        _termOutput.frame = CGRectMake(12, 52, w - 24, barY - 54.0f);
+        _termScroll.frame = CGRectMake(12, 52, w - 24, barY - 54.0f);
     } completion:^(BOOL finished) {
         [self scrollTermToBottomFast];
     }];
@@ -1322,7 +1433,7 @@ static void registerBundledFontsOnce(void) {
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                      animations:^{
         _termInputBar.frame = CGRectMake(0, h - barH, w, barH);
-        _termOutput.frame = CGRectMake(12, 52, w - 24, h - 52.0f - barH);
+        _termScroll.frame = CGRectMake(12, 52, w - 24, h - 52.0f - barH);
     } completion:nil];
 }
 
