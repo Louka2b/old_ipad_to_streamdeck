@@ -263,6 +263,13 @@ class OpenDeckBridge:
         })
         self.registered = True
         time.sleep(0.15)
+        self.send_ws({
+            "event": "switchToProfile",
+            "context": self.plugin_uuid,
+            "device": self.device_id,
+            "payload": {"profile": "Default"},
+        })
+        time.sleep(0.08)
         self.send_ws({"event": "rerenderImages", "payload": self.device_id})
 
     def _queue_bridge_event(self, msg):

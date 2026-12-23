@@ -3673,6 +3673,14 @@ static int recv_exact(int fd, void *buf, size_t n) {
             dispatch_async(dispatch_get_main_queue(), ^{
                 _usbConnected = YES;
                 [self cancelDisconnectSleepTimer];
+                if (_clockOverlay) _clockOverlay.hidden = YES;
+                if (_shutdownOverlay) _shutdownOverlay.hidden = YES;
+                if (_clipBackdrop) _clipBackdrop.hidden = YES;
+                if (_queueBackdrop) _queueBackdrop.hidden = YES;
+                if (_activeTab != 0) {
+                    _activeTab = 0;
+                    [self updatePillSelectionAnimated:NO];
+                }
                 [self updateStatusText];
             });
 

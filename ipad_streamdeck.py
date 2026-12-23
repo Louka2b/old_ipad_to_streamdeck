@@ -2325,7 +2325,23 @@ def _ipad_audio_streamer_loop():
             time.sleep(1.0)
 
 
+def _reset_opendeck_profile_to_default():
+    """Ensure OpenDeck always boots on the 'Default' profile (Linux & Windows)."""
+    try:
+        if IS_WINDOWS:
+            base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "opendeck", "profiles")
+        else:
+            base = os.path.expanduser("~/.config/opendeck/profiles")
+        p = os.path.join(base, "ip-ipad1.json")
+        if os.path.isdir(base):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"selected_profile": "Default"}, f, indent=2)
+    except Exception:
+        pass
+
+
 def main():
+    _reset_opendeck_profile_to_default()
     try:
         cfg = load_config()
         OPENDECK.sync_device_from_config(cfg)
