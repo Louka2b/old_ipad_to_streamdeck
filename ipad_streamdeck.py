@@ -2434,19 +2434,19 @@ def _ipad_audio_streamer_loop():
 
 
 def _restore_default_boot_order_linux():
-    """If rEFInd exists and isn't #1 in BootOrder (e.g. after a one-shot OS boot), restore it to #1."""
+    """Ensure Fedora stays #1 in UEFI BootOrder (e.g. after a one-shot boot to another OS)."""
     if IS_WINDOWS:
         return
     try:
         efibin = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
         out = subprocess.check_output([efibin], stderr=subprocess.DEVNULL, timeout=2.0).decode("utf-8", "replace")
-        m_ref = re.search(r"^Boot([0-9A-Fa-f]{4})\*?\s+rEFInd", out, re.MULTILINE)
+        m_fed = re.search(r"^Boot([0-9A-Fa-f]{4})\*?\s+Fedora", out, re.MULTILINE)
         m_ord = re.search(r"BootOrder:\s*([0-9A-Fa-f,]+)", out)
-        if m_ref and m_ord:
-            ref_id = m_ref.group(1).upper()
+        if m_fed and m_ord:
+            fed_id = m_fed.group(1).upper()
             order = [x.strip().upper() for x in m_ord.group(1).split(",") if x.strip()]
-            if order and order[0] != ref_id:
-                new_order = [ref_id] + [x for x in order if x != ref_id]
+            if order and order[0] != fed_id:
+                new_order = [fed_id] + [x for x in order if x != fed_id]
                 subprocess.run(["sudo", "-n", efibin, "-o", ",".join(new_order)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
     except Exception:
         pass

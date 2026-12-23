@@ -17,8 +17,8 @@ foreach ($line in $out) {
         $curId = $matches[1].Trim()
     } elseif ($s -match '^description\s+(.+)$' -and $curId) {
         $desc = $matches[1].Trim()
-        if ($desc -match 'rEFInd') { $targetId = $curId; break }
-        if (-not $targetId -and $desc -match 'Fedora') { $targetId = $curId }
+        if ($desc -match 'Fedora') { $targetId = $curId; break }
+        if (-not $targetId -and $desc -match 'rEFInd') { $targetId = $curId }
     }
 }
 if ($targetId) {
