@@ -279,7 +279,7 @@ Write-Output ("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}" -f [math]::Min(100,[math
 
 
 def _poll_lhm_http():
-    """Read temps/power/clock from LibreHardwareMonitor remote web server (http://127.0.0.1:8085/data.json)."""
+    """Read sensors from LibreHardwareMonitor web server (http://127.0.0.1:8085/data.json)."""
     import json as _json
     import re as _re
     import urllib.request as _ur
@@ -287,44 +287,63 @@ def _poll_lhm_http():
         data = _json.loads(_ur.urlopen("http://127.0.0.1:8085/data.json", timeout=1.5).read().decode("utf-8", "replace"))
     except Exception:
         return False
-    found = {}
+    f = {}
+
+    def num(val):
+        m = _re.search(r"-?\d+(?:[.,]\d+)?", val or "")
+        return float(m.group(0).replace(",", ".")) if m else None
 
     def walk(node, path):
         name = node.get("Text", "")
         p2 = path + [name]
-        val = node.get("Value", "")
-        if val and val[0].isdigit() and not node.get("Children"):
-            m = _re.search(r"[\d.,]+", val)
-            if m:
-                try:
-                    v = float(m.group(0).replace(",", "."))
-                except ValueError:
-                    v = None
-                if v is not None:
-                    unit = val.strip().split(" ")[-1]
-                    hw = " ".join(p2).lower()
-                    if "°c" in val.lower() or unit.endswith("C"):
-                        if _re.search(r"cpu package|core \(tctl|tdie|core max", name, _re.I) and "cpu" not in found:
-                            found["cpu"] = v
-                        elif "gpu core" in name.lower() and "gt" not in found:
-                            found["gt"] = v
-                        elif "nvme" in hw and "nt" not in found and ("temperature" in hw):
-                            found["nt"] = v
-                        elif "cpu" not in found and _re.search(r"cpu|ryzen|intel", hw) and "temperature" in hw:
-                            found["cpu"] = v
-        for ch in node.get("Children", []) or []:
+        kids = node.get("Children") or []
+        if not kids:
+            val = node.get("Value", "")
+            v = num(val)
+            if v is not None and len(p2) >= 4:
+                grp = p2[-2].lower()
+                hw = p2[-3].lower()
+                nl = name.lower()
+                is_gpu = bool(_re.search(r"radeon|geforce|nvidia|arc |gpu", hw)) and not _re.search(r"ryzen|intel core|^amd ryzen", hw)
+                is_cpu = bool(_re.search(r"ryzen|intel core|core i\d|xeon|athlon|pentium|cpu", hw)) and not is_gpu
+                if grp == "temperatures":
+                    if is_cpu and ("cpu" not in f) and _re.search(r"tctl|tdie|cpu package|core max", nl):
+                        f["cpu"] = v
+                    elif is_gpu and nl == "gpu core":
+                        f["gt"] = v
+                    elif nl.startswith("composite") and "nt" not in f:
+                        f["nt"] = v
+                    elif "nt" not in f and _re.search(r"nvme|ssd", hw) and nl == "temperature":
+                        f["nt"] = v
+                elif grp == "powers" and is_gpu and _re.search(r"gpu package|gpu total|gpu core", nl) and "gp" not in f:
+                    f["gp"] = v
+                elif grp == "clocks" and is_gpu and nl == "gpu core":
+                    f["gc"] = v
+                elif grp == "data" and is_gpu:
+                    if nl == "gpu memory used":
+                        f["vu"] = v
+                    elif nl == "gpu memory total":
+                        f["vt"] = v
+        for ch in kids:
             walk(ch, p2)
 
     walk(data, [])
-    if not found:
+    if not f:
         return False
     with _gpu_lock:
-        if "cpu" in found:
-            _gpu_cache["cpu_temp"] = f"{int(round(found['cpu']))}°C"
-        if "gt" in found:
-            _gpu_cache["temp"] = f"{int(round(found['gt']))}°C"
-        if "nt" in found:
-            _gpu_cache["nvme_temp"] = f"{int(round(found['nt']))}°C"
+        if "cpu" in f:
+            _gpu_cache["cpu_temp"] = f"{int(round(f['cpu']))}°C"
+        if "gt" in f:
+            _gpu_cache["temp"] = f"{int(round(f['gt']))}°C"
+        if "nt" in f:
+            _gpu_cache["nvme_temp"] = f"{int(round(f['nt']))}°C"
+        if "gp" in f:
+            _gpu_cache["power"] = f"{int(round(f['gp']))}W"
+        if "gc" in f:
+            mhz = int(f["gc"])
+            _gpu_cache["clk"] = f"{mhz / 1000.0:.2f} GHz" if mhz >= 1000 else f"{mhz} MHz"
+        if "vu" in f and "vt" in f and f["vt"] > 0:
+            _gpu_cache["vram"] = f"{f['vu'] / 1024.0:.1f}/{round(f['vt'] / 1024.0)}G"
     return True
 
 
