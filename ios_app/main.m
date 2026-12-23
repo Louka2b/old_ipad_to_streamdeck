@@ -113,6 +113,22 @@ static AudioQueueBufferRef gAudioBufs[AQ_NUM_BUFS];
 static BOOL gAudioBufFree[AQ_NUM_BUFS];
 static pthread_mutex_t gAudioMutex = PTHREAD_MUTEX_INITIALIZER;
 static int gAudioQueuedCount = 0;
+static int gAudioFullDrops = 0;
+static BOOL gAudioStarted = NO;
+
+static void aqInterruptionListener(void *inClientData, UInt32 inInterruptionState) {
+    pthread_mutex_lock(&gAudioMutex);
+    if (inInterruptionState == kAudioSessionBeginInterruption) {
+        gAudioStarted = NO;
+        if (gAudioQueue) AudioQueuePause(gAudioQueue);
+    } else if (inInterruptionState == kAudioSessionEndInterruption) {
+        AudioSessionSetActive(true);
+        if (gAudioQueue && gAudioQueuedCount > 0) {
+            if (AudioQueueStart(gAudioQueue, NULL) == noErr) gAudioStarted = YES;
+        }
+    }
+    pthread_mutex_unlock(&gAudioMutex);
+}
 
 static void aqOutputCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer) {
     pthread_mutex_lock(&gAudioMutex);
@@ -123,13 +139,17 @@ static void aqOutputCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBuf
             break;
         }
     }
+    gAudioFullDrops = 0;
+    if (gAudioQueuedCount == 0) {
+        gAudioStarted = NO;
+    }
     pthread_mutex_unlock(&gAudioMutex);
 }
 
 static void aqEnsureInitialized(void) {
     if (gAudioQueue != NULL) return;
     // Allow playback even if physical mute switch is on
-    AudioSessionInitialize(NULL, NULL, NULL, NULL);
+    AudioSessionInitialize(NULL, NULL, aqInterruptionListener, NULL);
     UInt32 cat = kAudioSessionCategory_MediaPlayback;
     AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(cat), &cat);
     AudioSessionSetActive(true);
@@ -172,7 +192,25 @@ static void aqPushPCM(const void *data, uint32_t len) {
                 break;
             }
         }
-        if (slot < 0) break; // Drop excess frame if queue full (keeps latency low!)
+        if (slot < 0) {
+            // Self-heal if AudioQueue stalled after iPad sleep/wake or iOS audio interruption!
+            gAudioFullDrops++;
+            if (gAudioFullDrops >= 8) {
+                gAudioFullDrops = 0;
+                gAudioStarted = NO;
+                pthread_mutex_unlock(&gAudioMutex);
+                AudioQueueStop(gAudioQueue, true);
+                AudioQueueReset(gAudioQueue);
+                pthread_mutex_lock(&gAudioMutex);
+                for (int i = 0; i < AQ_NUM_BUFS; i++) gAudioBufFree[i] = YES;
+                gAudioQueuedCount = 0;
+                AudioSessionSetActive(true);
+                slot = 0;
+            } else {
+                break;
+            }
+        }
+        gAudioFullDrops = 0;
         uint32_t chunk = (rem > AQ_BUF_SIZE) ? AQ_BUF_SIZE : rem;
         chunk &= ~3U; // Strictly enforce 4-byte 16-bit stereo sample alignment!
         if (chunk == 0) break;
@@ -182,9 +220,11 @@ static void aqPushPCM(const void *data, uint32_t len) {
         gAudioBufFree[slot] = NO;
         gAudioQueuedCount++;
         AudioQueueEnqueueBuffer(gAudioQueue, gAudioBufs[slot], 0, NULL);
-        if (gAudioQueuedCount == 2) {
+        if (!gAudioStarted && gAudioQueuedCount >= 2) {
             AudioSessionSetActive(true);
-            AudioQueueStart(gAudioQueue, NULL);
+            if (AudioQueueStart(gAudioQueue, NULL) == noErr) {
+                gAudioStarted = YES;
+            }
         }
         p += chunk;
         rem -= chunk;
