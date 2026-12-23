@@ -1752,38 +1752,25 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
                 if (sw) subTxt = sw;
             }
 
-            // Dense top header + big value + live sparkline filling bottom half (zero wasted space!)
-            UILabel *nameLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, cellW - 28, 20)];
+            // Clean 3-tier header (Title -> Big Value -> Large Info line) + full bottom Sparkline!
+            UILabel *nameLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, cellW - 28, 22)];
             nameLbl.backgroundColor = bg;
             nameLbl.opaque = YES;
             nameLbl.textAlignment = UITextAlignmentLeft;
-            nameLbl.font = [UIFont boldSystemFontOfSize:13.0f];
-            nameLbl.textColor = [UIColor colorWithRed:0.62f green:0.67f blue:0.76f alpha:1.0f];
+            nameLbl.font = [UIFont boldSystemFontOfSize:15.0f];
+            nameLbl.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
             nameLbl.text = [labelTxt uppercaseString];
             nameLbl.userInteractionEnabled = NO;
             [tile addSubview:nameLbl];
             [nameLbl release];
 
-            UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, cellW - 28, 20)];
-            subLbl.backgroundColor = [UIColor clearColor];
-            subLbl.textAlignment = UITextAlignmentRight;
-            subLbl.font = [UIFont boldSystemFontOfSize:12.0f];
-            subLbl.textColor = bd;
-            subLbl.text = subTxt;
-            subLbl.userInteractionEnabled = NO;
-            [tile addSubview:subLbl];
-            if ([subWidgetKey isKindOfClass:[NSString class]] && [subWidgetKey length] > 0) {
-                [_widgetSubLabels setObject:subLbl forKey:[NSNumber numberWithInteger:idx]];
-            }
-            [subLbl release];
-
             UILabel *iconLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 36, cellW - 28, 44)];
             iconLbl.backgroundColor = bg;
             iconLbl.opaque = YES;
             iconLbl.textAlignment = UITextAlignmentLeft;
-            iconLbl.font = [UIFont boldSystemFontOfSize:34.0f];
+            iconLbl.font = [UIFont boldSystemFontOfSize:38.0f];
             iconLbl.adjustsFontSizeToFitWidth = YES;
-            iconLbl.minimumFontSize = 18.0f;
+            iconLbl.minimumFontSize = 20.0f;
             iconLbl.textColor = fg;
             iconLbl.text = iconTxt;
             iconLbl.userInteractionEnabled = NO;
@@ -1793,9 +1780,25 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
             }
             [iconLbl release];
 
+            UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 82, cellW - 28, 26)];
+            subLbl.backgroundColor = bg;
+            subLbl.opaque = YES;
+            subLbl.textAlignment = UITextAlignmentLeft;
+            subLbl.font = [UIFont boldSystemFontOfSize:17.0f];
+            subLbl.adjustsFontSizeToFitWidth = YES;
+            subLbl.minimumFontSize = 13.0f;
+            subLbl.textColor = bd;
+            subLbl.text = subTxt;
+            subLbl.userInteractionEnabled = NO;
+            [tile addSubview:subLbl];
+            if ([subWidgetKey isKindOfClass:[NSString class]] && [subWidgetKey length] > 0) {
+                [_widgetSubLabels setObject:subLbl forKey:[NSNumber numberWithInteger:idx]];
+            }
+            [subLbl release];
+
             if (hasGraph) {
-                CGFloat gy = 88.0f;
-                CGFloat gh = MAX(60.0f, cellH - gy - 12.0f);
+                CGFloat gy = 114.0f;
+                CGFloat gh = MAX(60.0f, cellH - gy - 10.0f);
                 SparklineView *sv = [[SparklineView alloc] initWithFrame:CGRectMake(10, gy, cellW - 20, gh)
                                                                    color:bd
                                                                  bgColor:bg];
