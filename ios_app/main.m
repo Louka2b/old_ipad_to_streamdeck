@@ -215,7 +215,7 @@ static void aqPushPCM(const void *data, uint32_t len) {
         self.opaque = YES;
         self.userInteractionEnabled = NO;
         _font = [font retain];
-        _lineH = 15.5f;
+        _lineH = 13.5f;
         _defaultColor = [[UIColor colorWithRed:0.902f green:0.929f blue:0.953f alpha:1.0f] retain];
         _lines = [[NSArray alloc] init];
     }
@@ -636,9 +636,9 @@ static float parseWidgetPercent(NSString *val) {
     [_topHeader addSubview:_statusLabel];
     [_statusLabel release];
 
-    // Clean borderless ">_" terminal icon aligned on the exact baseline as battery & status
+    // Clean borderless ">_" terminal icon tucked right next to the battery %
     UIButton *termBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    termBtn.frame = CGRectMake(w - 136, 7, 28, 22);
+    termBtn.frame = CGRectMake(w - 118, 7, 26, 22);
     termBtn.backgroundColor = rootBg;
     termBtn.opaque = YES;
     termBtn.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:14.0f] ?: [UIFont boldSystemFontOfSize:13.0f];
@@ -650,7 +650,7 @@ static float parseWidgetPercent(NSString *val) {
     [_topHeader addSubview:termBtn];
 
     // Battery percentage + flat battery icon on top-right
-    _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 104, 7, 50, 22)];
+    _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 90, 7, 38, 22)];
     _battLabel.backgroundColor = rootBg;
     _battLabel.opaque = YES;
     _battLabel.textAlignment = UITextAlignmentRight;
@@ -1198,8 +1198,8 @@ static void registerBundledFontsOnce(void) {
 
     // Output console area with native 60 FPS CoreGraphics ANSI-color canvas (zero WebKit lag!)
     CGFloat barH = 92.0f; // 36px quick pills + 56px command input
-    UIFont *termFont = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:11.5f]
-        ?: [UIFont fontWithName:@"Courier" size:11.5f];
+    UIFont *termFont = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:10.0f]
+        ?: [UIFont fontWithName:@"Courier" size:10.0f];
 
     _termScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 52, w - 24, h - 52 - barH)];
     _termScroll.backgroundColor = termBg;
