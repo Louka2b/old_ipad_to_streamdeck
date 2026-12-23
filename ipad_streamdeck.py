@@ -1196,6 +1196,11 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_widgets()
                 self._send_json({"ok": True, "soundboardMuted": st})
 
+            elif path == "/api/system/shutdown_prompt":
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_shutdown_prompt()
+                self._send_json({"ok": True})
+
             else:
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
@@ -1369,6 +1374,11 @@ def _init_usb_bridge():
                     USB_BRIDGE.push_artwork(new_art)
         threading.Thread(target=_run, daemon=True).start()
 
+    def _on_shutdown_confirm():
+        def _run():
+            subprocess.run(["systemctl", "poweroff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=_run, daemon=True).start()
+
     USB_BRIDGE = USBDeckBridge({
         "get_config": load_config,
         "get_widgets_payload": _get_widgets_payload,
@@ -1388,6 +1398,7 @@ def _init_usb_bridge():
         "on_media_cmd": _on_media_cmd,
         "on_usb_connected": _on_usb_connected,
         "on_usb_need_wake": _on_usb_need_wake,
+        "on_shutdown_confirm": _on_shutdown_confirm,
     })
     USB_BRIDGE.start()
 

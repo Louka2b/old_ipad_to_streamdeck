@@ -26,21 +26,23 @@
 #define MSG_WIDGETS   0x02
 #define MSG_OD_IMG    0x03
 #define MSG_OD_CLEAR  0x04
-#define MSG_ASSET_IMG 0x05
-#define MSG_ARTWORK   0x06
+#define MSG_ASSET_IMG        0x05
+#define MSG_ARTWORK          0x06
+#define MSG_CONFIRM_SHUTDOWN 0x07
 
 // iPad -> PC frame types
-#define MSG_OD_KEY_DOWN 0x10
-#define MSG_OD_KEY_UP   0x11
-#define MSG_TRIGGER     0x12
-#define MSG_VOLUME      0x13
-#define MSG_PING        0x14
-#define MSG_MONITOR     0x15
-#define MSG_AUDIO_SINK  0x16
-#define MSG_APP_VOL     0x17
-#define MSG_DISCORD_VOL 0x18
-#define MSG_VOLUME_SET  0x19
-#define MSG_MEDIA_CMD   0x1A
+#define MSG_OD_KEY_DOWN      0x10
+#define MSG_OD_KEY_UP        0x11
+#define MSG_TRIGGER          0x12
+#define MSG_VOLUME           0x13
+#define MSG_PING             0x14
+#define MSG_MONITOR          0x15
+#define MSG_AUDIO_SINK       0x16
+#define MSG_APP_VOL          0x17
+#define MSG_DISCORD_VOL      0x18
+#define MSG_VOLUME_SET       0x19
+#define MSG_MEDIA_CMD        0x1A
+#define MSG_SHUTDOWN_CONFIRM 0x1B
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -247,6 +249,7 @@ static float parseWidgetPercent(NSString *val) {
     UILabel *_barVolLabel;
     BOOL _isDraggingBarVol;
     UIView *_clockOverlay;
+    UIView *_shutdownOverlay;
     UILabel *_bigClockLabel;
     UILabel *_bigDateLabel;
     UIImageView *_npArtView;
@@ -767,6 +770,85 @@ static float parseWidgetPercent(NSString *val) {
 
 - (void)onCloseClockOverlay {
     _clockOverlay.hidden = YES;
+}
+
+- (void)showShutdownConfirmOverlay {
+    if (_shutdownOverlay) {
+        _shutdownOverlay.hidden = NO;
+        [self.view bringSubviewToFront:_shutdownOverlay];
+        return;
+    }
+    CGRect b = self.view.bounds;
+    _shutdownOverlay = [[UIView alloc] initWithFrame:b];
+    _shutdownOverlay.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.72f];
+    _shutdownOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    UIButton *bgBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    bgBtn.frame = b;
+    [bgBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
+    [_shutdownOverlay addSubview:bgBtn];
+
+    CGFloat cw = 420.0f, ch = 200.0f;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(floorf((b.size.width - cw) / 2.0f), floorf((b.size.height - ch) / 2.0f), cw, ch)];
+    card.backgroundColor = [UIColor colorWithRed:0.10f green:0.115f blue:0.15f alpha:1.0f];
+    card.opaque = YES;
+    card.layer.cornerRadius = 20.0f;
+    card.layer.borderWidth = 2.0f;
+    card.layer.borderColor = [UIColor colorWithRed:0.85f green:0.22f blue:0.22f alpha:1.0f].CGColor;
+    [_shutdownOverlay addSubview:card];
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 24, cw - 40, 34)];
+    title.backgroundColor = card.backgroundColor;
+    title.opaque = YES;
+    title.textAlignment = UITextAlignmentCenter;
+    title.font = [UIFont boldSystemFontOfSize:24.0f];
+    title.textColor = [UIColor whiteColor];
+    title.text = @"Eteindre le PC ?";
+    [card addSubview:title];
+    [title release];
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20, 62, cw - 40, 26)];
+    sub.backgroundColor = card.backgroundColor;
+    sub.opaque = YES;
+    sub.textAlignment = UITextAlignmentCenter;
+    sub.font = [UIFont systemFontOfSize:15.0f];
+    sub.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
+    sub.text = @"Confirme pour arreter l'ordinateur maintenant.";
+    [card addSubview:sub];
+    [sub release];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    cancelBtn.frame = CGRectMake(24, 122, 174, 52);
+    cancelBtn.backgroundColor = [UIColor colorWithRed:0.19f green:0.22f blue:0.29f alpha:1.0f];
+    cancelBtn.layer.cornerRadius = 12.0f;
+    cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17.0f];
+    [cancelBtn setTitle:@"Annuler" forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [cancelBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:cancelBtn];
+
+    UIButton *okBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    okBtn.frame = CGRectMake(222, 122, 174, 52);
+    okBtn.backgroundColor = [UIColor colorWithRed:0.86f green:0.20f blue:0.20f alpha:1.0f];
+    okBtn.layer.cornerRadius = 12.0f;
+    okBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17.0f];
+    [okBtn setTitle:@"Eteindre" forState:UIControlStateNormal];
+    [okBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [okBtn addTarget:self action:@selector(onConfirmShutdown) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:okBtn];
+
+    [card release];
+    [self.view addSubview:_shutdownOverlay];
+    [_shutdownOverlay release];
+}
+
+- (void)onCancelShutdown {
+    _shutdownOverlay.hidden = YES;
+}
+
+- (void)onConfirmShutdown {
+    _shutdownOverlay.hidden = YES;
+    [self sendFrameType:MSG_SHUTDOWN_CONFIRM payload:NULL length:0];
 }
 
 // ---------------------------------------------------------------------------
@@ -2215,6 +2297,10 @@ static int recv_exact(int fd, void *buf, size_t n) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         [_odImages removeAllObjects];
                         [self rebuildOpenDeckView];
+                    });
+                } else if (mtype == MSG_CONFIRM_SHUTDOWN) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self showShutdownConfirmOverlay];
                     });
                 } else if (mtype == MSG_ARTWORK && len > 0) {
                     UIImage *art = [[UIImage imageWithData:buf] retain];
