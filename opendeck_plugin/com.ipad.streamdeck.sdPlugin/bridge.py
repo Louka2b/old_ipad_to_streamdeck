@@ -399,6 +399,7 @@ class OpenDeckBridge:
                         "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",
                         "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
                         "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
+                        "com.ipad.streamdeck.lock": "/api/system/lock",
                     }.get(act)
                     if ep:
                         def _fire(path=ep):

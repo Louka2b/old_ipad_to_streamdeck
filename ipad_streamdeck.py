@@ -1534,6 +1534,22 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_shutdown_prompt()
                 self._send_json({"ok": True})
 
+            elif path == "/api/system/lock":
+                def _do_lock():
+                    if IS_WINDOWS:
+                        try:
+                            import ctypes
+                            ctypes.windll.user32.LockWorkStation()
+                        except Exception:
+                            pass
+                    else:
+                        if shutil.which("loginctl"):
+                            subprocess.run(["loginctl", "lock-session"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        elif shutil.which("qdbus6"):
+                            subprocess.run(["qdbus6", "org.freedesktop.ScreenSaver", "/ScreenSaver", "Lock"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                threading.Thread(target=_do_lock, daemon=True).start()
+                self._send_json({"ok": True})
+
             elif path == "/api/cider/queue_open":
                 def _push_q():
                     def _on_art(ak, raw):

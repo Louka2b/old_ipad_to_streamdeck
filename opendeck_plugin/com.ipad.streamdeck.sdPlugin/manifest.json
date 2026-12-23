@@ -61,6 +61,20 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.lock",
+      "Name": "Verrouiller PC (iPad)",
+      "Icon": "icons/lock",
+      "Tooltip": "Verrouille immediatement la session PC (Linux & Windows)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/lock",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [
