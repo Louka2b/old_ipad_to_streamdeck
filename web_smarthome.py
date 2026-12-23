@@ -1,0 +1,442 @@
+"""
+Modern Dark Glassmorphic Web UI for Smart Home Sync (Govee + Meross) & PC Automations.
+Served at http://127.0.0.1:8765/smarthome
+"""
+
+SMARTHOME_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smart Home Sync — iPad StreamDeck</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: #121722;
+    --card: #182030;
+    --border: #253047;
+    --text: #eef2fa;
+    --muted: #8b97b0;
+    --accent: #3b82f6;
+    --green: #22c55e;
+    --red: #ef4444;
+    --purple: #a855f7;
+    --cyan: #38bdf8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    padding: 24px;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 24px; padding-bottom: 16px; border-bottom: 1px solid var(--border);
+  }
+  .title { display: flex; align-items: center; gap: 12px; }
+  .title h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+  .badge {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    background: rgba(56,189,248,.14); color: var(--cyan); border: 1px solid rgba(56,189,248,.3);
+  }
+  .nav-link {
+    color: var(--muted); text-decoration: none; font-size: 13px;
+    padding: 8px 14px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border);
+  }
+  .nav-link:hover { color: var(--text); border-color: var(--accent); }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; margin-bottom: 22px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 16px; padding: 20px;
+  }
+  .panel h2 { font-size: 16px; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; }
+  .sub { font-size: 12.5px; color: var(--muted); margin-bottom: 16px; line-height: 1.45; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; margin-top: 10px; }
+  input[type=text], input[type=password], input[type=email], select {
+    width: 100%; background: var(--bg); color: var(--text);
+    border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; font-size: 13.5px;
+    outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .btn {
+    cursor: pointer; border: none; border-radius: 10px; padding: 9px 15px;
+    font-size: 13px; font-weight: 600; color: #fff; background: var(--accent);
+    transition: opacity .15s, transform .08s;
+  }
+  .btn:hover { opacity: .92; }
+  .btn:active { transform: scale(.98); }
+  .btn-green { background: #16a34a; }
+  .btn-red { background: #dc2626; }
+  .btn-ghost { background: var(--card); border: 1px solid var(--border); color: var(--text); }
+  .btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+  .status-pill {
+    font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: 600;
+  }
+  .ok { background: rgba(34,197,94,.16); color: #4ade80; }
+  .warn { background: rgba(239,68,68,.15); color: #f87171; }
+  .devices-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+  .dev-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 15px;
+  }
+  .dev-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .dev-name { font-weight: 600; font-size: 14.5px; }
+  .dev-brand { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--cyan); }
+  .chips { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+  .chip {
+    width: 26px; height: 26px; border-radius: 50%; cursor: pointer;
+    border: 2px solid rgba(255,255,255,.25);
+  }
+  .chip:hover { transform: scale(1.1); }
+  .auto-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+  .auto-item {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    background: var(--card); border: 1px solid var(--border); border-radius: 11px; padding: 10px;
+  }
+  .auto-item select { width: auto; flex: 1; min-width: 120px; padding: 7px 10px; font-size: 12.5px; }
+  .auto-item input[type=color] {
+    width: 38px; height: 34px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); cursor: pointer;
+  }
+  .toast {
+    position: fixed; bottom: 22px; right: 22px; background: #1e293b; color: #fff;
+    border: 1px solid var(--border); padding: 11px 16px; border-radius: 12px;
+    font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,.45); opacity: 0; pointer-events: none;
+    transition: opacity .2s;
+  }
+  .toast.show { opacity: 1; }
+  .switch-lbl { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); cursor: pointer; margin: 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title">
+      <h1>Smart Home Sync</h1>
+      <span class="badge">Govee + Meross + iPad</span>
+    </div>
+    <a class="nav-link" href="/">← StreamDeck Studio</a>
+  </header>
+
+  <div class="grid-2">
+    <!-- Govee Account -->
+    <div class="panel">
+      <h2>
+        <span>Govee Cloud API v2</span>
+        <span id="goveeStatus" class="status-pill warn">Not synced</span>
+      </h2>
+      <p class="sub">In Govee Home app: Profile → Settings → Apply for API Key. Enables RGB color + Ambilight / Video Snapshot control.</p>
+      <label>Govee API Key</label>
+      <div class="row">
+        <input id="goveeKey" type="password" placeholder="Paste your Govee API Key">
+        <button class="btn" onclick="syncGovee()">Sync Govee</button>
+      </div>
+    </div>
+
+    <!-- Meross Account -->
+    <div class="panel">
+      <h2>
+        <span>Meross Smart Plugs</span>
+        <span id="merossStatus" class="status-pill warn">Not synced</span>
+      </h2>
+      <p class="sub">Stored locally only in <code>~/.config/ipad-streamdeck/smarthome.json</code> (chmod 600, never pushed to git).</p>
+      <div class="row">
+        <div style="flex:1">
+          <label>Email</label>
+          <input id="merossEmail" type="email" placeholder="you@email.com">
+        </div>
+        <div style="width:105px">
+          <label>Region</label>
+          <select id="merossRegion">
+            <option value="eu">Europe</option>
+            <option value="us">US</option>
+            <option value="ap">Asia</option>
+          </select>
+        </div>
+      </div>
+      <label>Password</label>
+      <div class="row">
+        <input id="merossPass" type="password" placeholder="Meross password">
+        <button class="btn" onclick="syncMeross()">Sync Meross</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Devices -->
+  <div class="panel" style="margin-bottom:22px;">
+    <h2>
+      <span>Synced Devices</span>
+      <span id="devCount" class="badge">0 devices</span>
+    </h2>
+    <p class="sub">Test your lights and smart plugs live. All synced devices also appear directly on your iPad!</p>
+    <div id="devicesGrid" class="devices-grid"></div>
+  </div>
+
+  <!-- PC Automations -->
+  <div class="grid-2">
+    <div class="panel">
+      <h2>
+        <span>On PC Boot</span>
+        <label class="switch-lbl"><input id="bootEnabled" type="checkbox" checked onchange="saveAutomations()"> Active</label>
+      </h2>
+      <p class="sub">Runs automatically when your PC starts (e.g. Meross Plug ON + Govee Light Blue).</p>
+      <div id="bootActions" class="auto-list"></div>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm" onclick="addAction('on_boot')">+ Add Action</button>
+        <button class="btn btn-green btn-sm" onclick="testAuto('on_boot')">Test Boot Now</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>
+        <span>On PC Shutdown</span>
+        <label class="switch-lbl"><input id="shutEnabled" type="checkbox" checked onchange="saveAutomations()"> Active</label>
+      </h2>
+      <p class="sub">Runs automatically when your PC shuts down (e.g. Meross Plug OFF + Govee Ambilight).</p>
+      <div id="shutActions" class="auto-list"></div>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm" onclick="addAction('on_shutdown')">+ Add Action</button>
+        <button class="btn btn-red btn-sm" onclick="testAuto('on_shutdown')">Test Shutdown Now</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let STATE = { devices: [], automations: { on_boot: { enabled: true, actions: [] }, on_shutdown: { enabled: true, actions: [] } } };
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(t._tm);
+  t._tm = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+async function api(path, body) {
+  const opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+  const r = await fetch(path, opts);
+  return await r.json();
+}
+
+async function loadState() {
+  const d = await api('/api/smarthome/status');
+  STATE = d;
+  const gs = document.getElementById('goveeStatus');
+  if (d.govee && d.govee.configured) {
+    gs.textContent = 'Synced ' + (d.govee.api_key_hint || '');
+    gs.className = 'status-pill ok';
+  }
+  const ms = document.getElementById('merossStatus');
+  if (d.meross && d.meross.configured) {
+    ms.textContent = 'Synced';
+    ms.className = 'status-pill ok';
+    document.getElementById('merossEmail').value = d.meross.email || '';
+    document.getElementById('merossRegion').value = d.meross.region || 'eu';
+  }
+  document.getElementById('bootEnabled').checked = d.automations.on_boot.enabled;
+  document.getElementById('shutEnabled').checked = d.automations.on_shutdown.enabled;
+  renderDevices();
+  renderAutomations();
+}
+
+function renderDevices() {
+  const grid = document.getElementById('devicesGrid');
+  const devs = STATE.devices || [];
+  document.getElementById('devCount').textContent = devs.length + ' device' + (devs.length === 1 ? '' : 's');
+  if (!devs.length) {
+    grid.innerHTML = '<div class="sub">No devices synced yet. Enter your Govee API key or Meross account above and click Sync.</div>';
+    return;
+  }
+  grid.innerHTML = '';
+  devs.forEach(dev => {
+    const card = document.createElement('div');
+    card.className = 'dev-card';
+    let extra = '';
+    if (dev.brand === 'govee') {
+      extra += `
+        <div class="chips">
+          <div class="chip" style="background:#4FC3F7" title="Light Blue" onclick="ctrl('${dev.id}','color','#4FC3F7')"></div>
+          <div class="chip" style="background:#38BDF8" title="Sky Blue" onclick="ctrl('${dev.id}','color','#38BDF8')"></div>
+          <div class="chip" style="background:#FFFFFF" title="White" onclick="ctrl('${dev.id}','color','#FFFFFF')"></div>
+          <div class="chip" style="background:#A855F7" title="Purple" onclick="ctrl('${dev.id}','color','#A855F7')"></div>
+          <div class="chip" style="background:#FB923C" title="Warm" onclick="ctrl('${dev.id}','color','#FB923C')"></div>
+          <input type="color" value="#4FC3F7" style="width:28px;height:26px;border:none;background:none;cursor:pointer" onchange="ctrl('${dev.id}','color',this.value)">
+        </div>`;
+      if (dev.snapshots && dev.snapshots.length) {
+        const opts = dev.snapshots.map((s, i) => `<option value="${i}">${s.name}</option>`).join('');
+        extra += `<div class="row" style="margin-top:10px">
+          <select id="snap_${dev.id.replace(/[^a-z0-9]/gi,'_')}">${opts}</select>
+          <button class="btn btn-ghost btn-sm" onclick="runSnap('${dev.id}')">Snapshot</button>
+        </div>`;
+      }
+      if (dev.work_modes && dev.work_modes.length) {
+        const opts = dev.work_modes.map((m, i) => `<option value="${i}">${m.name}</option>`).join('');
+        extra += `<div class="row" style="margin-top:8px">
+          <select id="wm_${dev.id.replace(/[^a-z0-9]/gi,'_')}">${opts}</select>
+          <button class="btn btn-ghost btn-sm" onclick="runMode('${dev.id}')">Mode</button>
+        </div>`;
+      }
+    }
+    card.innerHTML = `
+      <div class="dev-head">
+        <div>
+          <div class="dev-brand">${dev.brand}</div>
+          <div class="dev-name">${dev.name}</div>
+        </div>
+        <div class="row">
+          <button class="btn btn-green btn-sm" onclick="ctrl('${dev.id}','on')">ON</button>
+          <button class="btn btn-red btn-sm" onclick="ctrl('${dev.id}','off')">OFF</button>
+        </div>
+      </div>
+      ${extra}`;
+    grid.appendChild(card);
+  });
+}
+
+async function ctrl(id, action, value) {
+  toast('Sending ' + action + '...');
+  const r = await api('/api/smarthome/control', { device_id: id, action, value });
+  toast(r.ok ? 'Done!' : ('Error: ' + r.message));
+}
+
+function runSnap(id) {
+  const dev = STATE.devices.find(d => d.id === id);
+  const sel = document.getElementById('snap_' + id.replace(/[^a-z0-9]/gi,'_'));
+  if (!dev || !sel) return;
+  const s = dev.snapshots[parseInt(sel.value, 10)];
+  if (s) ctrl(id, 'snapshot', s.value);
+}
+
+function runMode(id) {
+  const dev = STATE.devices.find(d => d.id === id);
+  const sel = document.getElementById('wm_' + id.replace(/[^a-z0-9]/gi,'_'));
+  if (!dev || !sel) return;
+  const m = dev.work_modes[parseInt(sel.value, 10)];
+  if (m) ctrl(id, 'work_mode', { workMode: m.workMode, modeValue: m.modeValue });
+}
+
+async function syncGovee() {
+  const key = document.getElementById('goveeKey').value.trim();
+  toast('Syncing Govee...');
+  const r = await api('/api/smarthome/sync/govee', { api_key: key });
+  toast(r.message || (r.ok ? 'Synced!' : 'Failed'));
+  if (r.ok) { document.getElementById('goveeKey').value = ''; loadState(); }
+}
+
+async function syncMeross() {
+  const email = document.getElementById('merossEmail').value.trim();
+  const password = document.getElementById('merossPass').value;
+  const region = document.getElementById('merossRegion').value;
+  toast('Syncing Meross...');
+  const r = await api('/api/smarthome/sync/meross', { email, password, region });
+  toast(r.message || (r.ok ? 'Synced!' : 'Failed'));
+  if (r.ok) { document.getElementById('merossPass').value = ''; loadState(); }
+}
+
+function renderAutomations() {
+  renderAutoList('on_boot', 'bootActions');
+  renderAutoList('on_shutdown', 'shutActions');
+}
+
+function renderAutoList(key, elemId) {
+  const box = document.getElementById(elemId);
+  const acts = STATE.automations[key].actions || [];
+  box.innerHTML = '';
+  if (!acts.length) {
+    box.innerHTML = '<div class="sub" style="margin:0">No actions yet. Click "+ Add Action".</div>';
+    return;
+  }
+  acts.forEach((act, idx) => {
+    const row = document.createElement('div');
+    row.className = 'auto-item';
+    const devOpts = (STATE.devices || []).map(d =>
+      `<option value="${d.id}" ${d.id===act.device_id?'selected':''}>${d.name} (${d.brand})</option>`
+    ).join('');
+    const dev = (STATE.devices || []).find(d => d.id === act.device_id) || (STATE.devices || [])[0];
+    let actionOpts = `<option value="on" ${act.action==='on'?'selected':''}>Turn ON</option>
+                      <option value="off" ${act.action==='off'?'selected':''}>Turn OFF</option>`;
+    if (dev && dev.brand === 'govee') {
+      actionOpts += `<option value="color" ${act.action==='color'?'selected':''}>Set Color</option>`;
+      if (dev.snapshots && dev.snapshots.length)
+        actionOpts += `<option value="snapshot" ${act.action==='snapshot'?'selected':''}>Snapshot</option>`;
+      if (dev.work_modes && dev.work_modes.length)
+        actionOpts += `<option value="work_mode" ${act.action==='work_mode'?'selected':''}>Work Mode</option>`;
+    }
+    let valHtml = '';
+    if (act.action === 'color') {
+      valHtml = `<input type="color" value="${act.value || '#4FC3F7'}" onchange="setActVal('${key}',${idx},this.value)">`;
+    } else if (act.action === 'snapshot' && dev && dev.snapshots) {
+      const sOpts = dev.snapshots.map(s => `<option value='${JSON.stringify(s.value)}' ${JSON.stringify(s.value)===JSON.stringify(act.value)?'selected':''}>${s.name}</option>`).join('');
+      valHtml = `<select onchange="setActVal('${key}',${idx},JSON.parse(this.value))">${sOpts}</select>`;
+    } else if (act.action === 'work_mode' && dev && dev.work_modes) {
+      const mOpts = dev.work_modes.map(m => {
+        const v = JSON.stringify({workMode:m.workMode, modeValue:m.modeValue});
+        return `<option value='${v}' ${v===JSON.stringify(act.value)?'selected':''}>${m.name}</option>`;
+      }).join('');
+      valHtml = `<select onchange="setActVal('${key}',${idx},JSON.parse(this.value))">${mOpts}</select>`;
+    }
+    row.innerHTML = `
+      <select onchange="setActDev('${key}',${idx},this.value)">${devOpts}</select>
+      <select onchange="setActType('${key}',${idx},this.value)">${actionOpts}</select>
+      ${valHtml}
+      <button class="btn btn-ghost btn-sm" onclick="delAct('${key}',${idx})">✕</button>`;
+    box.appendChild(row);
+  });
+}
+
+function addAction(key) {
+  if (!STATE.devices.length) { toast('Sync at least one device first!'); return; }
+  const first = STATE.devices[0];
+  STATE.automations[key].actions.push({ device_id: first.id, action: key === 'on_boot' ? 'on' : 'off', value: '#4FC3F7' });
+  renderAutomations();
+  saveAutomations();
+}
+function delAct(key, idx) {
+  STATE.automations[key].actions.splice(idx, 1);
+  renderAutomations();
+  saveAutomations();
+}
+function setActDev(key, idx, val) {
+  STATE.automations[key].actions[idx].device_id = val;
+  STATE.automations[key].actions[idx].action = 'on';
+  renderAutomations();
+  saveAutomations();
+}
+function setActType(key, idx, val) {
+  const act = STATE.automations[key].actions[idx];
+  act.action = val;
+  const dev = STATE.devices.find(d => d.id === act.device_id);
+  if (val === 'color') act.value = '#4FC3F7';
+  else if (val === 'snapshot' && dev && dev.snapshots && dev.snapshots.length) act.value = dev.snapshots[0].value;
+  else if (val === 'work_mode' && dev && dev.work_modes && dev.work_modes.length) act.value = { workMode: dev.work_modes[0].workMode, modeValue: dev.work_modes[0].modeValue };
+  renderAutomations();
+  saveAutomations();
+}
+function setActVal(key, idx, val) {
+  STATE.automations[key].actions[idx].value = val;
+  saveAutomations();
+}
+
+async function saveAutomations() {
+  STATE.automations.on_boot.enabled = document.getElementById('bootEnabled').checked;
+  STATE.automations.on_shutdown.enabled = document.getElementById('shutEnabled').checked;
+  const r = await api('/api/smarthome/automations', STATE.automations);
+  if (r.ok) toast('Automations saved!');
+}
+
+async function testAuto(key) {
+  toast('Running ' + key + '...');
+  const r = await api('/api/smarthome/run', { trigger: key });
+  toast(r.ok ? 'Automation executed!' : ('Partial/Error: ' + r.message));
+}
+
+loadState();
+</script>
+</body>
+</html>
+"""

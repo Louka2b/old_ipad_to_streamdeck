@@ -67,6 +67,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_OD_HAVE_HASHES   0x20
 #define MSG_HAVE_ASSETS      0x21
 #define MSG_ACTIVE_TAB       0x22
+#define MSG_SMARTHOME_CMD    0x23
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -633,6 +634,10 @@ static float parseWidgetPercent(NSString *val) {
     NSArray *_mixerApps;
     NSDictionary *_discordVoice;
     NSDictionary *_nowPlaying;
+    NSDictionary *_smartHome;
+    UIView *_smartHomeOverlay;
+    UIScrollView *_smartHomeList;
+    NSMutableArray *_smartHomeCmds;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
 
@@ -2470,6 +2475,16 @@ static void registerBundledFontsOnce(void) {
     [_screenPanel addSubview:titleLbl];
     [titleLbl release];
 
+    UIButton *shBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    shBtn.frame = CGRectMake(pw - 166, 10, 114, 32);
+    shBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.38f blue:0.78f alpha:1.0f];
+    shBtn.layer.cornerRadius = 16.0f;
+    shBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [shBtn setTitle:@"Smart Home" forState:UIControlStateNormal];
+    [shBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [shBtn addTarget:self action:@selector(onOpenSmartHome) forControlEvents:UIControlEventTouchDown];
+    [_screenPanel addSubview:shBtn];
+
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     closeBtn.frame = CGRectMake(pw - 44, 10, 32, 32);
     closeBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.25f alpha:1.0f];
@@ -2654,7 +2669,232 @@ static void registerBundledFontsOnce(void) {
 - (void)onCloseScreenDash {
     _screenBackdrop.hidden = YES;
     _screenPanel.hidden = YES;
+    if (_smartHomeOverlay) _smartHomeOverlay.hidden = YES;
     _screenBtn.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+}
+
+- (void)buildSmartHomeOverlayIfNeeded {
+    if (_smartHomeOverlay) return;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    UIColor *panelBg = [UIColor colorWithRed:0.068f green:0.080f blue:0.112f alpha:1.0f];
+    CGFloat pw = 680.0f, ph = 480.0f;
+
+    _smartHomeOverlay = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), h - ph - 18.0f, pw, ph)];
+    _smartHomeOverlay.backgroundColor = panelBg;
+    _smartHomeOverlay.opaque = YES;
+    _smartHomeOverlay.hidden = YES;
+    _smartHomeOverlay.layer.cornerRadius = 18.0f;
+    _smartHomeOverlay.layer.borderWidth = 1.5f;
+    _smartHomeOverlay.layer.borderColor = [UIColor colorWithRed:0.22f green:0.27f blue:0.38f alpha:1.0f].CGColor;
+    [self.view insertSubview:_smartHomeOverlay belowSubview:_dimmerView];
+    [_smartHomeOverlay release];
+
+    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(20, 14, 340, 26)];
+    hdr.backgroundColor = panelBg;
+    hdr.opaque = YES;
+    hdr.font = [UIFont boldSystemFontOfSize:17.0f];
+    hdr.textColor = [UIColor whiteColor];
+    hdr.text = @"Smart Home — Govee & Meross";
+    [_smartHomeOverlay addSubview:hdr];
+    [hdr release];
+
+    UIButton *cBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    cBtn.frame = CGRectMake(pw - 86, 12, 70, 30);
+    cBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.26f alpha:1.0f];
+    cBtn.layer.cornerRadius = 8.0f;
+    cBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [cBtn setTitle:@"Close" forState:UIControlStateNormal];
+    [cBtn addTarget:self action:@selector(onCloseSmartHome) forControlEvents:UIControlEventTouchDown];
+    [_smartHomeOverlay addSubview:cBtn];
+
+    UIButton *bootBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    bootBtn.frame = CGRectMake(20, 52, 314, 42);
+    bootBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.42f blue:0.78f alpha:1.0f];
+    bootBtn.layer.cornerRadius = 10.0f;
+    bootBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [bootBtn setTitle:@"Run PC Boot Scene" forState:UIControlStateNormal];
+    bootBtn.tag = 1;
+    [bootBtn addTarget:self action:@selector(onSmartHomeAuto:) forControlEvents:UIControlEventTouchDown];
+    [_smartHomeOverlay addSubview:bootBtn];
+
+    UIButton *shutBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    shutBtn.frame = CGRectMake(346, 52, 314, 42);
+    shutBtn.backgroundColor = [UIColor colorWithRed:0.38f green:0.22f blue:0.62f alpha:1.0f];
+    shutBtn.layer.cornerRadius = 10.0f;
+    shutBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [shutBtn setTitle:@"Run Shutdown / Ambilight" forState:UIControlStateNormal];
+    shutBtn.tag = 2;
+    [shutBtn addTarget:self action:@selector(onSmartHomeAuto:) forControlEvents:UIControlEventTouchDown];
+    [_smartHomeOverlay addSubview:shutBtn];
+
+    _smartHomeList = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 106, pw - 28, ph - 120)];
+    _smartHomeList.backgroundColor = panelBg;
+    _smartHomeList.opaque = YES;
+    [_smartHomeOverlay addSubview:_smartHomeList];
+    [_smartHomeList release];
+}
+
+- (void)sendSmartHomeDict:(NSDictionary *)dict {
+    if (!dict) return;
+    NSData *jd = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+    if (jd && [jd length] > 0) {
+        [self sendFrameType:MSG_SMARTHOME_CMD payload:[jd bytes] length:(uint32_t)[jd length]];
+    }
+}
+
+- (void)onSmartHomeAuto:(UIButton *)sender {
+    NSString *trig = (sender.tag == 1) ? @"on_boot" : @"on_shutdown";
+    [self sendSmartHomeDict:[NSDictionary dictionaryWithObject:trig forKey:@"run"]];
+}
+
+- (void)onSmartHomeBtn:(UIButton *)sender {
+    NSInteger idx = sender.tag;
+    if (_smartHomeCmds && idx >= 0 && idx < (NSInteger)[_smartHomeCmds count]) {
+        [self sendSmartHomeDict:[_smartHomeCmds objectAtIndex:idx]];
+    }
+}
+
+- (void)rebuildSmartHomeUI {
+    if (!_smartHomeList) return;
+    for (UIView *v in [_smartHomeList subviews]) [v removeFromSuperview];
+    if (!_smartHomeCmds) _smartHomeCmds = [[NSMutableArray alloc] init];
+    [_smartHomeCmds removeAllObjects];
+
+    CGFloat lw = _smartHomeList.bounds.size.width;
+    NSArray *devs = [_smartHome objectForKey:@"devices"];
+    if (![devs isKindOfClass:[NSArray class]] || [devs count] == 0) {
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(16, 100, lw - 32, 60)];
+        empty.backgroundColor = _smartHomeList.backgroundColor;
+        empty.opaque = YES;
+        empty.numberOfLines = 2;
+        empty.textAlignment = NSTextAlignmentCenter;
+        empty.font = [UIFont systemFontOfSize:14.5f];
+        empty.textColor = [UIColor colorWithRed:0.55f green:0.62f blue:0.74f alpha:1.0f];
+        empty.text = @"No smart devices synced yet.\nOpen http://127.0.0.1:8765/smarthome on your PC to sync Meross & Govee.";
+        [_smartHomeList addSubview:empty];
+        [empty release];
+        _smartHomeList.contentSize = CGSizeMake(lw, _smartHomeList.bounds.size.height);
+        return;
+    }
+
+    CGFloat y = 0.0f;
+    UIColor *rowBg = [UIColor colorWithRed:0.105f green:0.125f blue:0.175f alpha:1.0f];
+    for (NSInteger i = 0; i < (NSInteger)[devs count]; i++) {
+        NSDictionary *d = [devs objectAtIndex:i];
+        NSString *did = [d objectForKey:@"id"] ?: @"";
+        NSString *name = [d objectForKey:@"name"] ?: @"Device";
+        NSString *brand = [d objectForKey:@"brand"] ?: @"";
+        BOOL isGovee = [brand isEqualToString:@"govee"];
+        CGFloat rowH = isGovee ? 96.0f : 58.0f;
+
+        UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, lw, rowH - 8.0f)];
+        row.backgroundColor = rowBg;
+        row.opaque = YES;
+
+        UILabel *nl = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, 320, 26)];
+        nl.backgroundColor = rowBg;
+        nl.opaque = YES;
+        nl.font = [UIFont boldSystemFontOfSize:15.0f];
+        nl.textColor = [UIColor whiteColor];
+        nl.text = [NSString stringWithFormat:@"%@  (%@)", name, [brand uppercaseString]];
+        [row addSubview:nl];
+        [nl release];
+
+        NSInteger onTag = (NSInteger)[_smartHomeCmds count];
+        [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"on", @"action", nil]];
+        UIButton *onB = [UIButton buttonWithType:UIButtonTypeCustom];
+        onB.frame = CGRectMake(lw - 146, 9, 62, 32);
+        onB.backgroundColor = [UIColor colorWithRed:0.12f green:0.58f blue:0.30f alpha:1.0f];
+        onB.layer.cornerRadius = 8.0f;
+        onB.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+        [onB setTitle:@"ON" forState:UIControlStateNormal];
+        onB.tag = onTag;
+        [onB addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
+        [row addSubview:onB];
+
+        NSInteger offTag = (NSInteger)[_smartHomeCmds count];
+        [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"off", @"action", nil]];
+        UIButton *offB = [UIButton buttonWithType:UIButtonTypeCustom];
+        offB.frame = CGRectMake(lw - 74, 9, 62, 32);
+        offB.backgroundColor = [UIColor colorWithRed:0.68f green:0.18f blue:0.20f alpha:1.0f];
+        offB.layer.cornerRadius = 8.0f;
+        offB.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+        [offB setTitle:@"OFF" forState:UIControlStateNormal];
+        offB.tag = offTag;
+        [offB addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
+        [row addSubview:offB];
+
+        if (isGovee) {
+            CGFloat bx = 14.0f;
+            NSInteger blueTag = (NSInteger)[_smartHomeCmds count];
+            [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"color", @"action", @"#4FC3F7", @"value", nil]];
+            UIButton *bBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+            bBtn.frame = CGRectMake(bx, 48, 108, 30);
+            bBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.55f blue:0.82f alpha:1.0f];
+            bBtn.layer.cornerRadius = 7.0f;
+            bBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+            [bBtn setTitle:@"Light Blue" forState:UIControlStateNormal];
+            bBtn.tag = blueTag;
+            [bBtn addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
+            [row addSubview:bBtn];
+            bx += 116.0f;
+
+            NSInteger wTag = (NSInteger)[_smartHomeCmds count];
+            [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"color", @"action", @"#FFFFFF", @"value", nil]];
+            UIButton *wBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+            wBtn.frame = CGRectMake(bx, 48, 80, 30);
+            wBtn.backgroundColor = [UIColor colorWithRed:0.25f green:0.28f blue:0.35f alpha:1.0f];
+            wBtn.layer.cornerRadius = 7.0f;
+            wBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+            [wBtn setTitle:@"White" forState:UIControlStateNormal];
+            wBtn.tag = wTag;
+            [wBtn addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
+            [row addSubview:wBtn];
+            bx += 88.0f;
+
+            NSArray *snaps = [d objectForKey:@"snapshots"];
+            if ([snaps isKindOfClass:[NSArray class]]) {
+                for (NSInteger si = 0; si < (NSInteger)[snaps count] && si < 3 && bx + 115.0f < lw; si++) {
+                    NSDictionary *sn = [snaps objectAtIndex:si];
+                    id sval = [sn objectForKey:@"value"];
+                    NSString *sname = [sn objectForKey:@"name"] ?: @"Snapshot";
+                    if (sval) {
+                        NSInteger sTag = (NSInteger)[_smartHomeCmds count];
+                        [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"snapshot", @"action", sval, @"value", nil]];
+                        UIButton *sBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+                        sBtn.frame = CGRectMake(bx, 48, 124, 30);
+                        sBtn.backgroundColor = [UIColor colorWithRed:0.42f green:0.24f blue:0.66f alpha:1.0f];
+                        sBtn.layer.cornerRadius = 7.0f;
+                        sBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+                        [sBtn setTitle:sname forState:UIControlStateNormal];
+                        sBtn.tag = sTag;
+                        [sBtn addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
+                        [row addSubview:sBtn];
+                        bx += 132.0f;
+                    }
+                }
+            }
+        }
+
+        [_smartHomeList addSubview:row];
+        [row release];
+        y += rowH;
+    }
+    _smartHomeList.contentSize = CGSizeMake(lw, MAX(y, _smartHomeList.bounds.size.height));
+}
+
+- (void)onOpenSmartHome {
+    [self onCloseScreenDash];
+    [self buildSmartHomeOverlayIfNeeded];
+    [self rebuildSmartHomeUI];
+    _screenBackdrop.hidden = NO;
+    _smartHomeOverlay.hidden = NO;
+}
+
+- (void)onCloseSmartHome {
+    _screenBackdrop.hidden = YES;
+    if (_smartHomeOverlay) _smartHomeOverlay.hidden = YES;
 }
 
 - (void)sendAllMonitorsBrightness:(int)val {
@@ -3326,6 +3566,14 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         NSString *a = [np objectForKey:@"artist"];
         _npTitleLabel.text = ([t isKindOfClass:[NSString class]] && [t length] > 0) ? t : @"Cider 4";
         _npArtistLabel.text = ([a isKindOfClass:[NSString class]] && [a length] > 0) ? a : @"Paused";
+    }
+    NSDictionary *sh = [parsed objectForKey:@"smartHome"];
+    if ([sh isKindOfClass:[NSDictionary class]] && ![sh isEqualToDictionary:_smartHome]) {
+        [_smartHome release];
+        _smartHome = [sh retain];
+        if (_smartHomeOverlay && !_smartHomeOverlay.hidden) {
+            [self rebuildSmartHomeUI];
+        }
     }
     NSDictionary *ts = [parsed objectForKey:@"toggleStates"];
     BOOL toggleChanged = (ts && ![ts isEqualToDictionary:_toggleStates]);

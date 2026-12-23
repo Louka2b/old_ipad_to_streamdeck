@@ -83,6 +83,7 @@ MSG_OD_NEED_IMG = 0x1F
 MSG_OD_HAVE_HASHES = 0x20
 MSG_HAVE_ASSETS = 0x21
 MSG_ACTIVE_TAB = 0x22
+MSG_SMARTHOME_CMD = 0x23
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -509,6 +510,13 @@ class USBDeckBridge:
                     self.active_tab = int(payload[0])
                     if self.active_tab == 1:
                         self.push_widgets()
+                elif msg_type == MSG_SMARTHOME_CMD and len(payload) > 0:
+                    if "on_smarthome_cmd" in self.cb:
+                        try:
+                            cmd_obj = json.loads(payload.decode("utf-8", "ignore"))
+                            self.cb["on_smarthome_cmd"](cmd_obj)
+                        except Exception:
+                            pass
                 elif msg_type == MSG_PING:
                     pass
         except Exception:

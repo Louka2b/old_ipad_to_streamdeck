@@ -1,0 +1,488 @@
+#!/usr/bin/env python3
+"""
+Smart Home Controller & PC Boot/Shutdown Automation (Govee API v2 + Meross IoT).
+- All credentials & synced devices are stored locally in ~/.config/ipad-streamdeck/smarthome.json
+  (never committed to git).
+- CLI usage (for systemd boot/shutdown hooks):
+    python3 smart_home.py run on_boot
+    python3 smart_home.py run on_shutdown
+"""
+
+import asyncio
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+try:
+    import requests
+except ImportError:
+    requests = None
+
+try:
+    from meross_iot.http_api import MerossHttpClient
+    from meross_iot.manager import MerossManager
+    HAS_MEROSS = True
+except Exception:
+    HAS_MEROSS = False
+
+IS_WINDOWS = (sys.platform == "win32")
+
+MEROSS_REGIONS = {
+    "eu": "https://iotx-eu.meross.com",
+    "us": "https://iotx-us.meross.com",
+    "ap": "https://iotx-ap.meross.com",
+}
+
+GOVEE_BASE = "https://openapi.api.govee.com/router/api/v1"
+
+
+def _config_path():
+    if IS_WINDOWS:
+        base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ipad-streamdeck")
+    else:
+        base = os.path.expanduser("~/.config/ipad-streamdeck")
+    return os.path.join(base, "smarthome.json")
+
+
+def _default_config():
+    return {
+        "govee": {"api_key": ""},
+        "meross": {"email": "", "password": "", "region": "eu"},
+        "devices": [],
+        "automations": {
+            "on_boot": {"enabled": True, "actions": []},
+            "on_shutdown": {"enabled": True, "actions": []},
+        },
+    }
+
+
+_cfg_lock = threading.Lock()
+
+
+def load_smarthome_config():
+    p = _config_path()
+    with _cfg_lock:
+        if not os.path.isfile(p):
+            return _default_config()
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            base = _default_config()
+            base["govee"].update(data.get("govee") or {})
+            base["meross"].update(data.get("meross") or {})
+            base["devices"] = data.get("devices") or []
+            autos = data.get("automations") or {}
+            for k in ("on_boot", "on_shutdown"):
+                if isinstance(autos.get(k), dict):
+                    base["automations"][k]["enabled"] = bool(autos[k].get("enabled", True))
+                    base["automations"][k]["actions"] = list(autos[k].get("actions") or [])
+            return base
+        except Exception:
+            return _default_config()
+
+
+def save_smarthome_config(cfg):
+    p = _config_path()
+    with _cfg_lock:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+        try:
+            os.chmod(tmp, 0o600)
+        except Exception:
+            pass
+        os.replace(tmp, p)
+
+
+def get_public_config():
+    """Return config safe for UI display (masks raw secrets with boolean flags + last 4 chars)."""
+    cfg = load_smarthome_config()
+    gkey = cfg["govee"].get("api_key", "")
+    mpw = cfg["meross"].get("password", "")
+    return {
+        "has_meross_lib": HAS_MEROSS,
+        "govee": {
+            "configured": bool(gkey),
+            "api_key_hint": ("••••" + gkey[-4:]) if len(gkey) >= 4 else "",
+        },
+        "meross": {
+            "configured": bool(cfg["meross"].get("email") and mpw),
+            "email": cfg["meross"].get("email", ""),
+            "region": cfg["meross"].get("region", "eu"),
+        },
+        "devices": cfg.get("devices", []),
+        "automations": cfg.get("automations", _default_config()["automations"]),
+    }
+
+
+def get_ipad_payload():
+    """Compact payload sent to iPad app for quick Smart Home controls."""
+    cfg = load_smarthome_config()
+    devs = []
+    for d in cfg.get("devices", []):
+        devs.append({
+            "id": d.get("id", ""),
+            "brand": d.get("brand", ""),
+            "name": d.get("name", "Device"),
+            "type": d.get("type", "light"),
+            "snapshots": d.get("snapshots", [])[:8],
+            "work_modes": d.get("work_modes", [])[:8],
+        })
+    return {
+        "devices": devs,
+        "hasBoot": bool(cfg.get("automations", {}).get("on_boot", {}).get("actions")),
+        "hasShutdown": bool(cfg.get("automations", {}).get("on_shutdown", {}).get("actions")),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Govee Cloud API v2
+# ---------------------------------------------------------------------------
+def _govee_headers(api_key):
+    return {
+        "Govee-API-Key": api_key.strip(),
+        "Content-Type": "application/json",
+    }
+
+
+def sync_govee(api_key=None):
+    cfg = load_smarthome_config()
+    key = (api_key or "").strip() or cfg["govee"].get("api_key", "").strip()
+    if not key:
+        return False, "Missing Govee API Key", []
+    if not requests:
+        return False, "Python 'requests' package is not installed", []
+
+    try:
+        r = requests.get(f"{GOVEE_BASE}/user/devices", headers=_govee_headers(key), timeout=10)
+        if r.status_code != 200:
+            return False, f"Govee API HTTP {r.status_code}: {r.text[:160]}", []
+        body = r.json()
+        raw_devs = body.get("data") or []
+    except Exception as e:
+        return False, f"Govee connection error: {e}", []
+
+    govee_devices = []
+    for item in raw_devs:
+        sku = item.get("sku", "")
+        dev_id = item.get("device", "")
+        name = item.get("deviceName") or f"Govee {sku}"
+        caps = item.get("capabilities") or []
+        cap_types = []
+        snapshots = []
+        work_modes = []
+        has_color = False
+        has_brightness = False
+
+        for c in caps:
+            ctype = c.get("type", "")
+            inst = c.get("instance", "")
+            cap_types.append(f"{ctype}:{inst}")
+            if ctype == "devices.capabilities.color_setting" and inst == "colorRgb":
+                has_color = True
+            elif ctype == "devices.capabilities.range" and inst == "brightness":
+                has_brightness = True
+            elif ctype == "devices.capabilities.dynamic_scene" and inst == "snapshot":
+                opts = (c.get("parameters") or {}).get("options") or []
+                for o in opts:
+                    snapshots.append({"name": o.get("name", "Snapshot"), "value": o.get("value")})
+            elif ctype == "devices.capabilities.work_mode" and inst == "workMode":
+                fields = (c.get("parameters") or {}).get("fields") or []
+                wm_opts = []
+                mv_opts = {}
+                for fld in fields:
+                    fname = fld.get("fieldName", "")
+                    if fname == "workMode":
+                        wm_opts = fld.get("options") or []
+                    elif fname == "modeValue":
+                        for mo in (fld.get("options") or []):
+                            mv_opts[mo.get("name", "")] = mo.get("options") or []
+                for wm in wm_opts:
+                    wname = wm.get("name", "Mode")
+                    wval = wm.get("value")
+                    sub = mv_opts.get(wname) or []
+                    if sub:
+                        for so in sub:
+                            work_modes.append({
+                                "name": f"{wname}: {so.get('name', '')}".strip(": "),
+                                "workMode": wval,
+                                "modeValue": so.get("value"),
+                            })
+                    else:
+                        work_modes.append({
+                            "name": wname,
+                            "workMode": wval,
+                            "modeValue": 0,
+                        })
+
+        # Also query dynamic scenes/snapshots endpoint if supported
+        if not snapshots and any("dynamic_scene" in x for x in cap_types):
+            try:
+                sr = requests.post(
+                    f"{GOVEE_BASE}/device/scenes",
+                    headers=_govee_headers(key),
+                    json={"requestId": str(uuid.uuid4()), "payload": {"sku": sku, "device": dev_id}},
+                    timeout=8,
+                )
+                if sr.status_code == 200:
+                    sdata = (sr.json().get("payload") or {}).get("capabilities") or []
+                    for sc in sdata:
+                        if sc.get("instance") == "snapshot":
+                            for o in (sc.get("parameters") or {}).get("options") or []:
+                                snapshots.append({"name": o.get("name", "Snapshot"), "value": o.get("value")})
+            except Exception:
+                pass
+
+        govee_devices.append({
+            "id": f"govee:{sku}:{dev_id}",
+            "brand": "govee",
+            "sku": sku,
+            "device": dev_id,
+            "name": name,
+            "type": "light",
+            "has_color": has_color,
+            "has_brightness": has_brightness,
+            "snapshots": snapshots,
+            "work_modes": work_modes,
+        })
+
+    cfg["govee"]["api_key"] = key
+    # Keep non-govee devices and replace govee list
+    other = [d for d in cfg.get("devices", []) if d.get("brand") != "govee"]
+    cfg["devices"] = other + govee_devices
+    save_smarthome_config(cfg)
+    return True, f"Synced {len(govee_devices)} Govee device(s)", govee_devices
+
+
+def _govee_send(api_key, sku, device_id, cap_type, instance, value):
+    payload = {
+        "requestId": str(uuid.uuid4()),
+        "payload": {
+            "sku": sku,
+            "device": device_id,
+            "capability": {
+                "type": cap_type,
+                "instance": instance,
+                "value": value,
+            },
+        },
+    }
+    r = requests.post(f"{GOVEE_BASE}/device/control", headers=_govee_headers(api_key), json=payload, timeout=8)
+    if r.status_code != 200:
+        return False, f"Govee HTTP {r.status_code}: {r.text[:140]}"
+    data = r.json()
+    if data.get("code", 200) != 200:
+        return False, data.get("message", "Govee error")
+    return True, "OK"
+
+
+def _hex_to_int(val):
+    if isinstance(val, int):
+        return max(0, min(0xFFFFFF, val))
+    s = str(val or "#4FC3F7").strip().lstrip("#")
+    try:
+        return max(0, min(0xFFFFFF, int(s, 16)))
+    except Exception:
+        return 0x4FC3F7
+
+
+def control_govee(dev, action, value=None, api_key=None):
+    cfg = load_smarthome_config()
+    key = (api_key or "").strip() or cfg["govee"].get("api_key", "").strip()
+    if not key:
+        return False, "Missing Govee API Key"
+    sku = dev.get("sku", "")
+    did = dev.get("device", "")
+    try:
+        if action == "on":
+            return _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 1)
+        elif action == "off":
+            return _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 0)
+        elif action == "brightness":
+            b = max(1, min(100, int(value if value is not None else 100)))
+            return _govee_send(key, sku, did, "devices.capabilities.range", "brightness", b)
+        elif action == "color":
+            rgb = _hex_to_int(value)
+            _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 1)
+            return _govee_send(key, sku, did, "devices.capabilities.color_setting", "colorRgb", rgb)
+        elif action == "snapshot":
+            _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 1)
+            return _govee_send(key, sku, did, "devices.capabilities.dynamic_scene", "snapshot", value)
+        elif action == "work_mode":
+            _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 1)
+            if isinstance(value, dict):
+                wm_val = {"workMode": int(value.get("workMode", 0)), "modeValue": int(value.get("modeValue", 0))}
+            else:
+                wm_val = {"workMode": int(value or 0), "modeValue": 0}
+            return _govee_send(key, sku, did, "devices.capabilities.work_mode", "workMode", wm_val)
+        return False, f"Unknown Govee action: {action}"
+    except Exception as e:
+        return False, f"Govee error: {e}"
+
+
+# ---------------------------------------------------------------------------
+# Meross IoT
+# ---------------------------------------------------------------------------
+async def _meross_sync_async(email, password, region):
+    api_url = MEROSS_REGIONS.get(region, MEROSS_REGIONS["eu"])
+    client = await MerossHttpClient.async_from_user_password(
+        api_base_url=api_url, email=email, password=password
+    )
+    manager = MerossManager(http_client=client)
+    try:
+        await manager.async_init()
+        await manager.async_device_discovery()
+        devs = manager.find_devices()
+        out = []
+        for d in devs:
+            try:
+                await d.async_update()
+            except Exception:
+                pass
+            out.append({
+                "id": f"meross:{d.uuid}",
+                "brand": "meross",
+                "uuid": d.uuid,
+                "name": d.name or d.type,
+                "model": d.type,
+                "type": "plug",
+                "online": str(d.online_status).lower().endswith("online"),
+                "has_color": False,
+                "has_brightness": False,
+                "snapshots": [],
+                "work_modes": [],
+            })
+        return out
+    finally:
+        manager.close()
+        await client.async_logout()
+
+
+async def _meross_control_async(email, password, region, target_uuid, turn_on):
+    api_url = MEROSS_REGIONS.get(region, MEROSS_REGIONS["eu"])
+    client = await MerossHttpClient.async_from_user_password(
+        api_base_url=api_url, email=email, password=password
+    )
+    manager = MerossManager(http_client=client)
+    try:
+        await manager.async_init()
+        await manager.async_device_discovery()
+        devs = manager.find_devices(device_uuids=[target_uuid])
+        if not devs:
+            return False, f"Meross device {target_uuid} not found"
+        dev = devs[0]
+        await dev.async_update()
+        if turn_on:
+            await dev.async_turn_on(channel=0)
+        else:
+            await dev.async_turn_off(channel=0)
+        return True, "OK"
+    finally:
+        manager.close()
+        await client.async_logout()
+
+
+def sync_meross(email=None, password=None, region=None):
+    if not HAS_MEROSS:
+        return False, "meross-iot not installed (pip install meross-iot)", []
+    cfg = load_smarthome_config()
+    em = (email or "").strip() or cfg["meross"].get("email", "").strip()
+    pw = (password or "") or cfg["meross"].get("password", "")
+    rg = (region or "").strip() or cfg["meross"].get("region", "eu")
+    if not em or not pw:
+        return False, "Missing Meross email or password", []
+
+    try:
+        meross_devs = asyncio.run(_meross_sync_async(em, pw, rg))
+    except Exception as e:
+        return False, f"Meross login/sync error: {e}", []
+
+    cfg["meross"] = {"email": em, "password": pw, "region": rg}
+    other = [d for d in cfg.get("devices", []) if d.get("brand") != "meross"]
+    cfg["devices"] = other + meross_devs
+    save_smarthome_config(cfg)
+    return True, f"Synced {len(meross_devs)} Meross device(s)", meross_devs
+
+
+def control_meross(dev, action):
+    if not HAS_MEROSS:
+        return False, "meross-iot not installed"
+    cfg = load_smarthome_config()
+    em = cfg["meross"].get("email", "").strip()
+    pw = cfg["meross"].get("password", "")
+    rg = cfg["meross"].get("region", "eu")
+    if not em or not pw:
+        return False, "Missing Meross credentials"
+    turn_on = (action == "on")
+    try:
+        return asyncio.run(_meross_control_async(em, pw, rg, dev.get("uuid", ""), turn_on))
+    except Exception as e:
+        return False, f"Meross error: {e}"
+
+
+# ---------------------------------------------------------------------------
+# Unified Control & Automations
+# ---------------------------------------------------------------------------
+def control_device(device_id, action, value=None):
+    cfg = load_smarthome_config()
+    dev = next((d for d in cfg.get("devices", []) if d.get("id") == device_id), None)
+    if not dev:
+        return False, f"Device not found: {device_id}"
+    if dev.get("brand") == "govee":
+        return control_govee(dev, action, value)
+    elif dev.get("brand") == "meross":
+        return control_meross(dev, action)
+    return False, "Unknown brand"
+
+
+def update_automations(automations_dict):
+    cfg = load_smarthome_config()
+    for k in ("on_boot", "on_shutdown"):
+        if isinstance(automations_dict.get(k), dict):
+            cfg["automations"][k] = {
+                "enabled": bool(automations_dict[k].get("enabled", True)),
+                "actions": list(automations_dict[k].get("actions") or []),
+            }
+    save_smarthome_config(cfg)
+    return True, "Automations saved"
+
+
+def run_automation(trigger_name, force=False):
+    """Run 'on_boot' or 'on_shutdown' actions in parallel."""
+    cfg = load_smarthome_config()
+    rule = (cfg.get("automations") or {}).get(trigger_name) or {}
+    if not force and not rule.get("enabled", True):
+        return True, f"{trigger_name} disabled", []
+    actions = rule.get("actions") or []
+    if not actions:
+        return True, f"No actions configured for {trigger_name}", []
+
+    results = []
+    def _exec(act):
+        ok, msg = control_device(act.get("device_id", ""), act.get("action", "on"), act.get("value"))
+        return {"device_id": act.get("device_id", ""), "action": act.get("action", ""), "ok": ok, "message": msg}
+
+    with ThreadPoolExecutor(max_workers=min(6, len(actions))) as ex:
+        futs = [ex.submit(_exec, a) for a in actions]
+        for fut in futs:
+            try:
+                results.append(fut.result(timeout=8))
+            except Exception as e:
+                results.append({"ok": False, "message": str(e)})
+    all_ok = all(r.get("ok") for r in results)
+    return all_ok, ("Done" if all_ok else "Some actions failed"), results
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 3 and sys.argv[1] == "run":
+        trig = sys.argv[2]
+        ok, msg, res = run_automation(trig, force=("--force" in sys.argv))
+        print(f"[SmartHome] {trig}: {msg} -> {res}", flush=True)
+        sys.exit(0 if ok else 1)
+    else:
+        print("Usage: python3 smart_home.py run <on_boot|on_shutdown> [--force]")

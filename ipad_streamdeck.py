@@ -36,6 +36,8 @@ else:
 
 from web_ipad import IPAD_HTML
 from web_studio import STUDIO_HTML
+from web_smarthome import SMARTHOME_HTML
+import smart_home
 from usb_bridge import USBDeckBridge
 from mixer_discord import DiscordVoiceClient, DiscordSoundboardMuter, CiderNowPlaying, read_mixer_apps, set_app_volume, get_cached_app_icons, get_cached_discord_avatars
 
@@ -1495,6 +1497,10 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
             self._send_html(IPAD_HTML)
         elif path in ("/studio", "/editor", "/studio/"):
             self._send_html(STUDIO_HTML)
+        elif path in ("/smarthome", "/smarthome/"):
+            self._send_html(SMARTHOME_HTML)
+        elif path == "/api/smarthome/status":
+            self._send_json(smart_home.get_public_config())
         elif path == "/api/config":
             try:
                 cfg = load_config()
@@ -1764,6 +1770,37 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_open_overlay(2)
                 self._send_json({"ok": True})
 
+            elif path == "/api/smarthome/sync/govee":
+                body = self._read_json_body()
+                ok, msg, devs = smart_home.sync_govee(body.get("api_key"))
+                if ok and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                self._send_json({"ok": ok, "message": msg, "devices": devs})
+
+            elif path == "/api/smarthome/sync/meross":
+                body = self._read_json_body()
+                ok, msg, devs = smart_home.sync_meross(body.get("email"), body.get("password"), body.get("region"))
+                if ok and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                self._send_json({"ok": ok, "message": msg, "devices": devs})
+
+            elif path == "/api/smarthome/control":
+                body = self._read_json_body()
+                ok, msg = smart_home.control_device(body.get("device_id", ""), body.get("action", "on"), body.get("value"))
+                self._send_json({"ok": ok, "message": msg})
+
+            elif path == "/api/smarthome/automations":
+                body = self._read_json_body()
+                ok, msg = smart_home.update_automations(body)
+                if ok and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                self._send_json({"ok": ok, "message": msg})
+
+            elif path == "/api/smarthome/run":
+                body = self._read_json_body()
+                ok, msg, res = smart_home.run_automation(body.get("trigger", "on_boot"), force=True)
+                self._send_json({"ok": ok, "message": msg, "results": res})
+
             else:
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
@@ -1845,6 +1882,7 @@ def _init_usb_bridge():
                 "soundboardMuted": SOUNDBOARD_MUTER.muted,
             },
             "nowPlaying": dict(_widget_cache.get("nowPlaying") or {"title": "", "artist": "", "album": ""}),
+            "smartHome": smart_home.get_ipad_payload(),
             "clipboard": list(_clipboard_history),
             "toggleStates": dict(_toggle_states),
             "opendeckConnected": OPENDECK.is_connected(),
@@ -2401,6 +2439,16 @@ def _init_usb_bridge():
                 USB_BRIDGE.push_cider_queue(q)
         threading.Thread(target=_run, daemon=True).start()
 
+    def _on_smarthome_cmd(cmd_dict):
+        def _do():
+            if not isinstance(cmd_dict, dict):
+                return
+            if cmd_dict.get("run"):
+                smart_home.run_automation(cmd_dict["run"], force=True)
+            elif cmd_dict.get("device_id"):
+                smart_home.control_device(cmd_dict["device_id"], cmd_dict.get("action", "on"), cmd_dict.get("value"))
+        threading.Thread(target=_do, daemon=True).start()
+
     USB_BRIDGE = USBDeckBridge({
         "get_config": load_config,
         "get_widgets_payload": _get_widgets_payload,
@@ -2424,6 +2472,7 @@ def _init_usb_bridge():
         "on_term_in": _on_term_in,
         "on_clipboard_select": _on_clipboard_select,
         "on_cider_jump": _on_cider_jump,
+        "on_smarthome_cmd": _on_smarthome_cmd,
     })
     USB_BRIDGE.start()
 
