@@ -28,8 +28,8 @@ LD_LIBRARY_PATH="$COMPAT" "$TC/bin/clang" \
 echo "[2/4] Signature ldid (jailbreak)..."
 "$TC/bin/ldid" -S "$APP_DIR/iPadStreamDeck"
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Info.plist"
-if [ -f "$SCRIPT_DIR/JetBrainsMonoNFM-Regular.ttf" ]; then
-  cp "$SCRIPT_DIR/JetBrainsMonoNFM-Regular.ttf" "$APP_DIR/JetBrainsMonoNFM-Regular.ttf"
+if [ -f "$SCRIPT_DIR/JetBrainsMonoNL-Medium.ttf" ]; then
+  cp "$SCRIPT_DIR/JetBrainsMonoNL-Medium.ttf" "$APP_DIR/JetBrainsMonoNL-Medium.ttf"
 fi
 
 # Generate crisp iPad icons (72x72 and 57x57) from OpenDeck plugin icon

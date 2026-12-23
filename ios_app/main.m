@@ -973,7 +973,7 @@ static float parseWidgetPercent(NSString *val) {
     _termOutput.backgroundColor = termBg;
     _termOutput.opaque = YES;
     _termOutput.editable = NO;
-    _termOutput.font = [UIFont fontWithName:@"JetBrainsMonoNFM-Regular" size:14.0f]
+    _termOutput.font = [UIFont fontWithName:@"JetBrainsMonoNL-Medium" size:14.0f]
         ?: [UIFont fontWithName:@"Courier" size:14.0f];
     _termOutput.textColor = [UIColor colorWithRed:0.89f green:0.93f blue:0.97f alpha:1.0f];
     _termOutput.text = @"";
@@ -1039,7 +1039,7 @@ static float parseWidgetPercent(NSString *val) {
     _termField = [[UITextField alloc] initWithFrame:CGRectMake(38, 44, w - 162, 38)];
     _termField.backgroundColor = termBg;
     _termField.textColor = [UIColor whiteColor];
-    _termField.font = [UIFont fontWithName:@"JetBrainsMonoNFM-Regular" size:15.0f]
+    _termField.font = [UIFont fontWithName:@"JetBrainsMonoNL-Medium" size:15.0f]
         ?: [UIFont fontWithName:@"Courier" size:15.0f];
     _termField.borderStyle = UITextBorderStyleNone;
     _termField.layer.cornerRadius = 9.0f;

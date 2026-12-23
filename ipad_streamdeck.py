@@ -1570,15 +1570,21 @@ def _init_usb_bridge():
                         chunk = os.read(fd, 8192)
                         if not chunk:
                             break
-                        self._feed(chunk.decode("utf-8", "replace"))
+                        with self.lock:
+                            self._feed(chunk.decode("utf-8", "replace"))
                     now = time.monotonic()
-                    if self._dirty and (now - last_push >= 0.04 or not rlist):
-                        self._dirty = False
-                        last_push = now
-                        if USB_BRIDGE is not None:
-                            USB_BRIDGE.push_term_out(self._render_screen().encode("utf-8"))
+                    screen = None
+                    with self.lock:
+                        if self._dirty and (now - last_push >= 0.05 or not rlist):
+                            self._dirty = False
+                            last_push = now
+                            screen = self._render_screen()
+                    if screen and USB_BRIDGE is not None:
+                        USB_BRIDGE.push_term_out(screen.encode("utf-8"))
                 except OSError:
                     break
+                except Exception as e:
+                    print("[TERM ERR]", e, flush=True)
 
         def write(self, data_bytes):
             with self.lock:
