@@ -1741,12 +1741,25 @@ def _reboot_to_boot_id(boot_id):
     if IS_WINDOWS:
         if boot_id and boot_id != "reboot":
             subprocess.run(["bcdedit", "/set", "{fwbootmgr}", "bootsequence", boot_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+            subprocess.run(["bcdedit", "/set", "{fwbootmgr}", "displayorder", boot_id, "/addfirst"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
         win_backend.system_power("reboot")
     else:
         efibin = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
-        if re.match(r"^[0-9A-Fa-f]{4}$", str(boot_id)):
-            r = subprocess.run(["sudo", "-n", efibin, "-n", str(boot_id)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3.0)
-            print(f"[Boot] efibootmgr -n {boot_id} rc={r.returncode}", flush=True)
+        bid = str(boot_id).upper()
+        if re.match(r"^[0-9A-F]{4}$", bid):
+            # 1. Set BootNext (standard UEFI)
+            r1 = subprocess.run(["sudo", "-n", efibin, "-n", bid], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3.0)
+            # 2. Also move target to #1 in BootOrder (fixes Gigabyte AM4 BIOSes that ignore BootNext!)
+            try:
+                out = subprocess.check_output([efibin], stderr=subprocess.DEVNULL, timeout=2.0).decode("utf-8", "replace")
+                m = re.search(r"BootOrder:\s*([0-9A-Fa-f,]+)", out)
+                if m:
+                    order = [x.strip().upper() for x in m.group(1).split(",") if x.strip()]
+                    new_order = [bid] + [x for x in order if x != bid]
+                    r2 = subprocess.run(["sudo", "-n", efibin, "-o", ",".join(new_order)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3.0)
+                    print(f"[Boot] efibootmgr -n {bid} (rc={r1.returncode}) + -o {','.join(new_order[:4])} (rc={r2.returncode})", flush=True)
+            except Exception as e:
+                print(f"[Boot] efibootmgr error: {e}", flush=True)
         subprocess.run(["systemctl", "reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
