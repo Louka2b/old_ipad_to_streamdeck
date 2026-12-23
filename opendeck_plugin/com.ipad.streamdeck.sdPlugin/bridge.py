@@ -392,6 +392,21 @@ class OpenDeckBridge:
                 ev = msg.get("event")
                 if ev in ("setImage", "setBrightness"):
                     self._queue_bridge_event(msg)
+                elif ev == "keyDown":
+                    act = msg.get("action", "")
+                    ep = {
+                        "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
+                        "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",
+                        "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
+                        "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
+                    }.get(act)
+                    if ep:
+                        def _fire(path=ep):
+                            try:
+                                http_post_json(path, {}, timeout=2)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_fire, daemon=True).start()
         finally:
             self.running = False
             with self._ev_cond:

@@ -51,6 +51,7 @@ MSG_TERM_OUT = 0x08
 MSG_AUDIO_PCM = 0x09
 MSG_OD_IMG_REF = 0x0A
 MSG_CIDER_QUEUE = 0x0B
+MSG_OPEN_OVERLAY = 0x0C
 OD_IMG_CACHE_MAX = 64
 
 
@@ -324,6 +325,11 @@ class USBDeckBridge:
         if not self.connected:
             return
         self.send_frame(MSG_CIDER_QUEUE, json.dumps(queue_dict).encode("utf-8"))
+
+    def push_open_overlay(self, overlay_id):
+        if not self.connected:
+            return
+        self.send_frame(MSG_OPEN_OVERLAY, struct.pack(">B", int(overlay_id)))
 
     def _drop_connection(self):
         self.connected = False

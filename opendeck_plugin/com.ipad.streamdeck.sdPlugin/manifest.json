@@ -1,10 +1,72 @@
 {
   "Name": "iPad Stream Deck",
   "Author": "iPad-StreamDeck",
-  "Version": "2.0.0",
+  "Version": "2.1.0",
   "Icon": "icon",
   "Category": "iPad Stream Deck",
-  "Actions": [],
+  "CategoryIcon": "icon",
+  "Actions": [
+    {
+      "UUID": "com.ipad.streamdeck.terminal",
+      "Name": "Terminal PC (iPad)",
+      "Icon": "icons/terminal",
+      "Tooltip": "Ouvre le terminal interactif PC sur l'iPad",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/terminal",
+          "Title": "Terminal",
+          "TitleAlignment": "bottom",
+          "FontSize": "11"
+        }
+      ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.clipboard",
+      "Name": "Presse-papiers (iPad)",
+      "Icon": "icons/clipboard",
+      "Tooltip": "Affiche les 5 derniers Ctrl+C du PC sur l'iPad",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/clipboard",
+          "Title": "Clipboard",
+          "TitleAlignment": "bottom",
+          "FontSize": "11"
+        }
+      ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.ciderqueue",
+      "Name": "Cider — A suivre (iPad)",
+      "Icon": "icons/ciderqueue",
+      "Tooltip": "Affiche la file d'attente Cider sur l'iPad et permet de lancer un titre",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/ciderqueue",
+          "Title": "Suivants",
+          "TitleAlignment": "bottom",
+          "FontSize": "11"
+        }
+      ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.power",
+      "Name": "Alimentation PC (iPad)",
+      "Icon": "icons/power",
+      "Tooltip": "Ouvre la confirmation Redemarrer / Eteindre le PC sur l'iPad",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/power",
+          "Title": "Power",
+          "TitleAlignment": "bottom",
+          "FontSize": "11"
+        }
+      ]
+    }
+  ],
   "OS": [
     {
       "Platform": "linux"

@@ -1542,6 +1542,16 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 threading.Thread(target=_push_q, daemon=True).start()
                 self._send_json({"ok": True})
 
+            elif path == "/api/ipad/open_terminal":
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_open_overlay(1)
+                self._send_json({"ok": True})
+
+            elif path == "/api/ipad/open_clipboard":
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_open_overlay(2)
+                self._send_json({"ok": True})
+
             else:
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
