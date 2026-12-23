@@ -215,7 +215,7 @@ static void aqPushPCM(const void *data, uint32_t len) {
         self.opaque = YES;
         self.userInteractionEnabled = NO;
         _font = [font retain];
-        _lineH = 13.5f;
+        _lineH = 11.5f;
         _defaultColor = [[UIColor colorWithRed:0.902f green:0.929f blue:0.953f alpha:1.0f] retain];
         _lines = [[NSArray alloc] init];
     }
@@ -1198,8 +1198,8 @@ static void registerBundledFontsOnce(void) {
 
     // Output console area with native 60 FPS CoreGraphics ANSI-color canvas (zero WebKit lag!)
     CGFloat barH = 92.0f; // 36px quick pills + 56px command input
-    UIFont *termFont = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:10.0f]
-        ?: [UIFont fontWithName:@"Courier" size:10.0f];
+    UIFont *termFont = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:8.5f]
+        ?: [UIFont fontWithName:@"Courier" size:8.5f];
 
     _termScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 52, w - 24, h - 52 - barH)];
     _termScroll.backgroundColor = termBg;
