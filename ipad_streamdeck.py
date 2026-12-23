@@ -1729,6 +1729,7 @@ def _init_usb_bridge():
 def _ipad_audio_streamer_loop():
     """Streams live 44.1kHz 16-bit stereo PCM from PipeWire 'ipad_speaker.monitor' to iPad when active."""
     proc = None
+    pending = b""
     while True:
         try:
             active_ipad = False
@@ -1739,6 +1740,7 @@ def _ipad_audio_streamer_loop():
                         break
             if active_ipad:
                 if proc is None or proc.poll() is not None:
+                    pending = b""
                     proc = subprocess.Popen(
                         [
                             "parec",
@@ -1746,13 +1748,13 @@ def _ipad_audio_streamer_loop():
                             "--format=s16le",
                             "--rate=44100",
                             "--channels=2",
-                            "--latency-msec=25",
+                            "--latency-msec=30",
                         ],
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,
                     )
                     print("[Audio-iPad] Streaming audio PC -> iPad 1 demarre !", flush=True)
-                # Non-blocking select so switching back to headset NEVER blocks forever!
+                # Non-blocking select + strict 4096-byte (4-byte stereo frame) alignment!
                 rlist, _, _ = select.select([proc.stdout], [], [], 0.25)
                 if not rlist:
                     continue
@@ -1760,10 +1762,15 @@ def _ipad_audio_streamer_loop():
                 if not chunk:
                     proc.terminate()
                     proc = None
+                    pending = b""
                     time.sleep(0.2)
                     continue
-                if USB_BRIDGE is not None and USB_BRIDGE.connected:
-                    USB_BRIDGE.push_audio_pcm(chunk)
+                pending += chunk
+                while len(pending) >= 4096:
+                    frame = pending[:4096]
+                    pending = pending[4096:]
+                    if USB_BRIDGE is not None and USB_BRIDGE.connected:
+                        USB_BRIDGE.push_audio_pcm(frame)
             else:
                 if proc is not None:
                     try:
@@ -1775,6 +1782,7 @@ def _ipad_audio_streamer_loop():
                         except Exception:
                             pass
                     proc = None
+                    pending = b""
                     print("[Audio-iPad] Streaming audio PC -> iPad 1 arrete.", flush=True)
                 time.sleep(0.35)
         except Exception:
@@ -1784,6 +1792,7 @@ def _ipad_audio_streamer_loop():
                 except Exception:
                     pass
                 proc = None
+            pending = b""
             time.sleep(1.0)
 
 

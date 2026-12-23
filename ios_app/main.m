@@ -105,7 +105,7 @@ static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) 
 // Ultra-low-latency iOS 5.1.1 AudioQueue PCM Player (44.1 kHz, 16-bit Stereo)
 // Plays live PC audio streamed over USB/Wi-Fi on the iPad's speakers!
 // ---------------------------------------------------------------------------
-#define AQ_NUM_BUFS 8
+#define AQ_NUM_BUFS 16
 #define AQ_BUF_SIZE 4096
 
 static AudioQueueRef gAudioQueue = NULL;
@@ -174,14 +174,15 @@ static void aqPushPCM(const void *data, uint32_t len) {
         }
         if (slot < 0) break; // Drop excess frame if queue full (keeps latency low!)
         uint32_t chunk = (rem > AQ_BUF_SIZE) ? AQ_BUF_SIZE : rem;
+        chunk &= ~3U; // Strictly enforce 4-byte 16-bit stereo sample alignment!
+        if (chunk == 0) break;
         uint8_t *dst = (uint8_t *)gAudioBufs[slot]->mAudioData;
         for (uint32_t k = 0; k < chunk; k++) dst[k] = p[k];
         gAudioBufs[slot]->mAudioDataByteSize = chunk;
         gAudioBufFree[slot] = NO;
-        BOOL wasIdle = (gAudioQueuedCount == 0);
         gAudioQueuedCount++;
         AudioQueueEnqueueBuffer(gAudioQueue, gAudioBufs[slot], 0, NULL);
-        if (wasIdle) {
+        if (gAudioQueuedCount == 2) {
             AudioSessionSetActive(true);
             AudioQueueStart(gAudioQueue, NULL);
         }
