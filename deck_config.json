@@ -58,8 +58,8 @@
         {
           "label": "Reseau",
           "widget": "net",
+          "subWidget": "net_info",
           "graphWidget": "net_pct",
-          "subtitle": "Ethernet",
           "color": "#161b22",
           "borderColor": "#2f81f7",
           "type": "shell",

@@ -360,6 +360,15 @@ def _read_hwmon_sensors():
     return cpu_temp, gpu_temp, gpu_power, gpu_clk, nvme_temp
 
 
+def _fmt_rate(bps_bytes):
+    mbps = (bps_bytes * 8.0) / 1_000_000.0
+    if mbps >= 100.0:
+        return f"{mbps:.0f} Mb/s"
+    if mbps >= 1.0:
+        return f"{mbps:.1f} Mb/s"
+    return f"{bps_bytes / 1024.0:.0f} Ko/s"
+
+
 def _read_net_speed():
     global _prev_net
     try:
@@ -380,24 +389,20 @@ def _read_net_speed():
         now = time.monotonic()
         if _prev_net is None:
             _prev_net = (now, rx_tot, tx_tot)
-            return "0.0 Mb/s", "0%"
+            return "0 Ko/s", "Down 0 Ko/s\nUp 0 Ko/s", "0%"
         dt = max(0.1, now - _prev_net[0])
         drx = max(0, rx_tot - _prev_net[1])
         dtx = max(0, tx_tot - _prev_net[2])
         _prev_net = (now, rx_tot, tx_tot)
-        mbps = ((drx + dtx) * 8.0) / (dt * 1_000_000.0)
-        if mbps >= 100.0:
-            label = f"{mbps:.0f} Mb/s"
-        elif mbps >= 1.0:
-            label = f"{mbps:.1f} Mb/s"
-        else:
-            kbps = (drx + dtx) / (dt * 1024.0)
-            label = f"{kbps:.0f} Ko/s"
-        # Scale sparkline nicely against 100 Mbps
-        pct = max(0, min(100, int(round(mbps))))
-        return label, f"{pct}%"
+        rx_bps = drx / dt
+        tx_bps = dtx / dt
+        tot_mbps = ((drx + dtx) * 8.0) / (dt * 1_000_000.0)
+        label = _fmt_rate(rx_bps + tx_bps)
+        info = f"Down {_fmt_rate(rx_bps)}\nUp {_fmt_rate(tx_bps)}"
+        pct = max(0, min(100, int(round(tot_mbps))))
+        return label, info, f"{pct}%"
     except Exception:
-        return "0 Ko/s", "0%"
+        return "0 Ko/s", "Down 0 Ko/s\nUp 0 Ko/s", "0%"
 
 
 def _read_ram_detail():
@@ -732,7 +737,7 @@ def _widget_worker_loop():
             cpu_t, gpu_t, gpu_p, gpu_clk, nvme_t = _read_hwmon_sensors()
             cpu_spd = _read_cpu_speed()
             disk_pct, disk_rw, disk_free = _read_disk_detail()
-            net_lbl, net_pct = _read_net_speed()
+            net_lbl, net_info, net_pct = _read_net_speed()
             ram_pct, ram_gb = _read_ram_detail()
             cpu_info = f"{cpu_t}\n{cpu_spd}" if cpu_spd else cpu_t
             gpu_info = f"{gpu_t}\n{gpu_p}\n{gpu_clk}" if gpu_clk else f"{gpu_t}\n{gpu_p}"
@@ -758,6 +763,7 @@ def _widget_worker_loop():
                 "gpu_enc": gpu_e,
                 "gpu_dec": gpu_d,
                 "net": net_lbl,
+                "net_info": net_info,
                 "net_pct": net_pct,
             }
             _widget_cache["sinks"] = _read_audio_sinks()
