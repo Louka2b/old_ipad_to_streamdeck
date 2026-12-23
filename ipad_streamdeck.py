@@ -2134,7 +2134,11 @@ def _init_usb_bridge():
     def _on_term_in(data_bytes):
         _PC_TERM.write(data_bytes)
 
-    def _on_clipboard_select(idx):
+    def _on_clipboard_select(idx, paste_flag=False):
+        if idx == 0xFF:
+            with _clipboard_lock:
+                _clipboard_history.clear()
+            return
         with _clipboard_lock:
             if 0 <= idx < len(_clipboard_history):
                 txt = _clipboard_history.pop(idx)
@@ -2143,6 +2147,16 @@ def _init_usb_bridge():
                 txt = None
         if txt is not None:
             _set_pc_clipboard_text(txt)
+            if paste_flag:
+                def _do_paste():
+                    time.sleep(0.06)
+                    if IS_WINDOWS:
+                        win_backend.send_paste_shortcut()
+                    elif shutil.which("wtype"):
+                        subprocess.run(["wtype", "-M", "ctrl", "-k", "v", "-m", "ctrl"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                    elif shutil.which("xdotool"):
+                        subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+v"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                threading.Thread(target=_do_paste, daemon=True).start()
 
     def _on_cider_jump(idx):
         def _run():

@@ -433,8 +433,10 @@ class USBDeckBridge:
                     if "on_term_in" in self.cb:
                         self.cb["on_term_in"](payload)
                 elif msg_type == MSG_CLIPBOARD_SELECT and len(payload) >= 1:
+                    idx = payload[0]
+                    paste_flag = (len(payload) >= 2 and payload[1] == 1)
                     if "on_clipboard_select" in self.cb:
-                        self.cb["on_clipboard_select"](payload[0])
+                        self.cb["on_clipboard_select"](idx, paste_flag)
                         self.push_widgets()
                 elif msg_type == MSG_CIDER_JUMP and len(payload) >= 4:
                     idx = struct.unpack(">I", payload[:4])[0]

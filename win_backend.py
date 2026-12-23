@@ -901,3 +901,19 @@ def set_clipboard_text(text):
         return False
     finally:
         user32.CloseClipboard()
+
+
+def send_paste_shortcut():
+    """Simulate Ctrl+V on Windows using user32.keybd_event (zero deps)."""
+    try:
+        user32 = ctypes.windll.user32
+        VK_CONTROL = 0x11
+        VK_V = 0x56
+        KEYEVENTF_KEYUP = 0x0002
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        user32.keybd_event(VK_V, 0, 0, 0)
+        user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+        return True
+    except Exception:
+        return False
