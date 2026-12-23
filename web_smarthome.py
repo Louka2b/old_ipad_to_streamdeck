@@ -81,7 +81,9 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
   .devices-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
   .dev-card {
     background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 15px;
+    transition: opacity .15s;
   }
+  .dev-card.disabled { opacity: .45; }
   .dev-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
   .dev-name { font-weight: 600; font-size: 14.5px; }
   .dev-brand { font-size: 11px; text-transform: uppercase; letter-spacing: .6px; color: var(--cyan); }
@@ -226,7 +228,7 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
       <span>Synced Devices</span>
       <span id="devCount" class="badge">0 devices</span>
     </h2>
-    <p class="sub">Test your lights and smart plugs live. All synced devices also appear directly on your iPad!</p>
+    <p class="sub">Uncheck devices you don't want on your iPad or in Automations. Only checked devices sync to your iPad!</p>
     <div id="devicesGrid" class="devices-grid"></div>
   </div>
 
@@ -329,8 +331,10 @@ function renderDevices() {
   }
   grid.innerHTML = '';
   devs.forEach(dev => {
+    const enabled = (dev.enabled !== false);
     const card = document.createElement('div');
-    card.className = 'dev-card';
+    card.className = 'dev-card' + (enabled ? '' : ' disabled');
+    const offTag = (dev.online === false) ? ' <span class="status-pill warn" style="margin-left:6px">Offline</span>' : '';
     let extra = '';
     if (dev.brand === 'govee' || (dev.brand === 'homeassistant' && dev.has_color)) {
       extra += `
@@ -360,7 +364,10 @@ function renderDevices() {
     card.innerHTML = `
       <div class="dev-head">
         <div>
-          <div class="dev-brand">${dev.brand}</div>
+          <label class="switch-lbl" style="margin-bottom:4px">
+            <input type="checkbox" ${enabled ? 'checked' : ''} onchange="toggleDev('${dev.id}', this.checked)">
+            <span class="dev-brand">${dev.brand}</span>${offTag}
+          </label>
           <div class="dev-name">${dev.name}</div>
         </div>
         <div class="row">
@@ -434,6 +441,15 @@ async function removeDev(id) {
   loadState();
 }
 
+async function toggleDev(id, enabled) {
+  const r = await api('/api/smarthome/device/toggle', { device_id: id, enabled });
+  const d = (STATE.devices || []).find(x => x.id === id);
+  if (d) d.enabled = enabled;
+  renderDevices();
+  renderAutomations();
+  toast(enabled ? 'Enabled on iPad' : 'Hidden from iPad');
+}
+
 async function syncHA() {
   const url = document.getElementById('haUrl').value.trim();
   const token = document.getElementById('haToken').value.trim();
@@ -456,13 +472,14 @@ function renderAutoList(key, elemId) {
     box.innerHTML = '<div class="sub" style="margin:0">No actions yet. Click "+ Add Action".</div>';
     return;
   }
+  const activeDevs = (STATE.devices || []).filter(d => d.enabled !== false);
   acts.forEach((act, idx) => {
     const row = document.createElement('div');
     row.className = 'auto-item';
-    const devOpts = (STATE.devices || []).map(d =>
+    const devOpts = activeDevs.map(d =>
       `<option value="${d.id}" ${d.id===act.device_id?'selected':''}>${d.name} (${d.brand})</option>`
     ).join('');
-    const dev = (STATE.devices || []).find(d => d.id === act.device_id) || (STATE.devices || [])[0];
+    const dev = activeDevs.find(d => d.id === act.device_id) || activeDevs[0];
     let actionOpts = `<option value="on" ${act.action==='on'?'selected':''}>Turn ON</option>
                       <option value="off" ${act.action==='off'?'selected':''}>Turn OFF</option>`;
     if (dev && dev.brand === 'govee') {

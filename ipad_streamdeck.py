@@ -1822,6 +1822,13 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_widgets()
                 self._send_json({"ok": ok, "message": msg})
 
+            elif path == "/api/smarthome/device/toggle":
+                body = self._read_json_body()
+                ok, msg = smart_home.set_device_enabled(body.get("device_id", ""), body.get("enabled", True))
+                if ok and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                self._send_json({"ok": ok, "message": msg})
+
             elif path == "/api/smarthome/control":
                 body = self._read_json_body()
                 ok, msg = smart_home.control_device(body.get("device_id", ""), body.get("action", "on"), body.get("value"))

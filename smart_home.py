@@ -128,10 +128,12 @@ def get_public_config():
 
 
 def get_ipad_payload():
-    """Compact payload sent to iPad app for quick Smart Home controls."""
+    """Compact payload sent to iPad app for quick Smart Home controls (only enabled devices)."""
     cfg = load_smarthome_config()
     devs = []
     for d in cfg.get("devices", []):
+        if not d.get("enabled", True):
+            continue
         devs.append({
             "id": d.get("id", ""),
             "brand": d.get("brand", ""),
@@ -259,6 +261,9 @@ def sync_govee(api_key=None):
         })
 
     cfg["govee"]["api_key"] = key
+    prev_enabled = {d.get("id"): d.get("enabled", True) for d in cfg.get("devices", [])}
+    for d in govee_devices:
+        d["enabled"] = prev_enabled.get(d["id"], True)
     # Keep non-govee devices and replace govee list
     other = [d for d in cfg.get("devices", []) if d.get("brand") != "govee"]
     cfg["devices"] = other + govee_devices
@@ -340,37 +345,52 @@ async def _meross_sync_async(email, password, region):
     client = await MerossHttpClient.async_from_user_password(
         api_base_url=api_url, email=email, password=password
     )
-    manager = MerossManager(http_client=client)
     try:
-        await manager.async_init()
-        await manager.async_device_discovery()
-        devs = manager.find_devices()
+        # Use HTTP device list directly — instant (<1s) AND includes devices that are
+        # currently offline or slow to answer MQTT ability queries (e.g. 'led bureaux')!
+        http_devs = await client.async_list_devices()
         out = []
-        for d in devs:
-            try:
-                await d.async_update()
-            except Exception:
-                pass
-            out.append({
-                "id": f"meross:{d.uuid}",
-                "brand": "meross",
-                "uuid": d.uuid,
-                "name": d.name or d.type,
-                "model": d.type,
-                "type": "plug",
-                "online": str(d.online_status).lower().endswith("online"),
-                "has_color": False,
-                "has_brightness": False,
-                "snapshots": [],
-                "work_modes": [],
-            })
+        for hd in http_devs:
+            chs = getattr(hd, "channels", None) or []
+            if len(chs) > 1:
+                for ch in chs:
+                    ch_idx = getattr(ch, "index", 0)
+                    ch_name = getattr(ch, "name", "") or f"{hd.dev_name} #{ch_idx}"
+                    out.append({
+                        "id": f"meross:{hd.uuid}:{ch_idx}",
+                        "brand": "meross",
+                        "uuid": hd.uuid,
+                        "channel": ch_idx,
+                        "name": ch_name,
+                        "model": hd.device_type,
+                        "type": "plug",
+                        "online": str(hd.online_status).lower().endswith("online"),
+                        "has_color": False,
+                        "has_brightness": False,
+                        "snapshots": [],
+                        "work_modes": [],
+                    })
+            else:
+                out.append({
+                    "id": f"meross:{hd.uuid}",
+                    "brand": "meross",
+                    "uuid": hd.uuid,
+                    "channel": 0,
+                    "name": hd.dev_name or hd.device_type,
+                    "model": hd.device_type,
+                    "type": "plug",
+                    "online": str(hd.online_status).lower().endswith("online"),
+                    "has_color": False,
+                    "has_brightness": False,
+                    "snapshots": [],
+                    "work_modes": [],
+                })
         return out
     finally:
-        manager.close()
         await client.async_logout()
 
 
-async def _meross_control_async(email, password, region, target_uuid, turn_on):
+async def _meross_control_async(email, password, region, target_uuid, turn_on, channel=0):
     api_url = MEROSS_REGIONS.get(region, MEROSS_REGIONS["eu"])
     client = await MerossHttpClient.async_from_user_password(
         api_base_url=api_url, email=email, password=password
@@ -378,16 +398,16 @@ async def _meross_control_async(email, password, region, target_uuid, turn_on):
     manager = MerossManager(http_client=client)
     try:
         await manager.async_init()
-        await manager.async_device_discovery()
+        await manager.async_device_discovery(meross_device_uuid=target_uuid)
         devs = manager.find_devices(device_uuids=[target_uuid])
         if not devs:
-            return False, f"Meross device {target_uuid} not found"
+            return False, f"Meross device {target_uuid} offline or not found"
         dev = devs[0]
         await dev.async_update()
         if turn_on:
-            await dev.async_turn_on(channel=0)
+            await dev.async_turn_on(channel=int(channel or 0))
         else:
-            await dev.async_turn_off(channel=0)
+            await dev.async_turn_off(channel=int(channel or 0))
         return True, "OK"
     finally:
         manager.close()
@@ -410,6 +430,9 @@ def sync_meross(email=None, password=None, region=None):
         return False, f"Meross login/sync error: {e}", []
 
     cfg["meross"] = {"email": em, "password": pw, "region": rg}
+    prev_enabled = {d.get("id"): d.get("enabled", True) for d in cfg.get("devices", [])}
+    for d in meross_devs:
+        d["enabled"] = prev_enabled.get(d["id"], True)
     other = [d for d in cfg.get("devices", []) if d.get("brand") != "meross"]
     cfg["devices"] = other + meross_devs
     save_smarthome_config(cfg)
@@ -427,7 +450,7 @@ def control_meross(dev, action):
         return False, "Missing Meross credentials"
     turn_on = (action == "on")
     try:
-        return asyncio.run(_meross_control_async(em, pw, rg, dev.get("uuid", ""), turn_on))
+        return asyncio.run(_meross_control_async(em, pw, rg, dev.get("uuid", ""), turn_on, dev.get("channel", 0)))
     except Exception as e:
         return False, f"Meross error: {e}"
 
@@ -457,6 +480,16 @@ def add_google_home_routine(name, on_url, off_url=""):
     cfg["devices"].append(dev)
     save_smarthome_config(cfg)
     return True, f"Added Google Home routine '{name}'", dev
+
+
+def set_device_enabled(device_id, enabled):
+    cfg = load_smarthome_config()
+    for d in cfg.get("devices", []):
+        if d.get("id") == device_id:
+            d["enabled"] = bool(enabled)
+            save_smarthome_config(cfg)
+            return True, "Updated"
+    return False, "Device not found"
 
 
 def remove_device(device_id):
