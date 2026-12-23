@@ -9,8 +9,12 @@ Smart Home Controller & PC Boot/Shutdown Automation (Govee API v2 + Meross IoT).
 """
 
 import asyncio
+import hashlib
 import json
 import os
+import re
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -340,17 +344,88 @@ def control_govee(dev, action, value=None, api_key=None):
 # ---------------------------------------------------------------------------
 # Meross IoT
 # ---------------------------------------------------------------------------
+def _discover_lan_macs(force_ping=False):
+    """Map lowercase MAC (without colons) -> IPv4 address from local ARP table."""
+    def _read_arp():
+        mac_to_ip = {}
+        try:
+            cmd = ["arp", "-a"] if IS_WINDOWS else ["ip", "neigh"]
+            out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=3).decode("utf-8", "ignore")
+            for line in out.splitlines():
+                m_ip = re.search(r"(\d+\.\d+\.\d+\.\d+)", line)
+                m_mac = re.search(r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}", line)
+                if m_ip and m_mac:
+                    mac_clean = re.sub(r"[:-]", "", m_mac.group(0)).lower()
+                    mac_to_ip[mac_clean] = m_ip.group(1)
+        except Exception:
+            pass
+        return mac_to_ip
+
+    macs = _read_arp()
+    if force_ping and not IS_WINDOWS:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("1.1.1.1", 80))
+            local_ip = s.getsockname()[0]
+            s.close()
+            prefix = ".".join(local_ip.split(".")[:3])
+            def _ping(i):
+                subprocess.run(["ping", "-c", "1", "-W", "1", f"{prefix}.{i}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with ThreadPoolExecutor(max_workers=64) as ex:
+                list(ex.map(_ping, range(1, 255)))
+            macs = _read_arp()
+        except Exception:
+            pass
+    return macs
+
+
+def _meross_local_toggle(lan_ip, key, turn_on, channel=0):
+    if not requests or not lan_ip or not key:
+        return False, "Missing LAN IP or Meross key"
+    mid = uuid.uuid4().hex
+    ts = int(time.time())
+    sign = hashlib.md5((mid + key + str(ts)).encode("utf-8")).hexdigest()
+    body = {
+        "header": {
+            "from": f"http://{lan_ip}/config",
+            "messageId": mid,
+            "method": "SET",
+            "namespace": "Appliance.Control.ToggleX",
+            "payloadVersion": 1,
+            "sign": sign,
+            "timestamp": ts,
+        },
+        "payload": {
+            "togglex": {
+                "channel": int(channel or 0),
+                "onoff": 1 if turn_on else 0,
+            }
+        },
+    }
+    try:
+        r = requests.post(f"http://{lan_ip}/config", json=body, timeout=2.5)
+        if r.status_code == 200:
+            return True, "OK (Local LAN)"
+        return False, f"Meross LAN HTTP {r.status_code}"
+    except Exception as e:
+        return False, f"Meross LAN error: {e}"
+
+
 async def _meross_sync_async(email, password, region):
     api_url = MEROSS_REGIONS.get(region, MEROSS_REGIONS["eu"])
     client = await MerossHttpClient.async_from_user_password(
         api_base_url=api_url, email=email, password=password
     )
     try:
-        # Use HTTP device list directly — instant (<1s) AND includes devices that are
-        # currently offline or slow to answer MQTT ability queries (e.g. 'led bureaux')!
+        cloud_key = getattr(client.cloud_credentials, "key", "") or ""
         http_devs = await client.async_list_devices()
+        macs = _discover_lan_macs(force_ping=False)
+        # If any Meross MAC is missing from ARP cache, do a quick parallel LAN ping
+        if any((hd.uuid[-12:].lower() not in macs) for hd in http_devs):
+            macs = _discover_lan_macs(force_ping=True)
         out = []
         for hd in http_devs:
+            lan_ip = macs.get(hd.uuid[-12:].lower(), "")
             chs = getattr(hd, "channels", None) or []
             if len(chs) > 1:
                 for ch in chs:
@@ -361,6 +436,7 @@ async def _meross_sync_async(email, password, region):
                         "brand": "meross",
                         "uuid": hd.uuid,
                         "channel": ch_idx,
+                        "lan_ip": lan_ip,
                         "name": ch_name,
                         "model": hd.device_type,
                         "type": "plug",
@@ -376,6 +452,7 @@ async def _meross_sync_async(email, password, region):
                     "brand": "meross",
                     "uuid": hd.uuid,
                     "channel": 0,
+                    "lan_ip": lan_ip,
                     "name": hd.dev_name or hd.device_type,
                     "model": hd.device_type,
                     "type": "plug",
@@ -385,7 +462,7 @@ async def _meross_sync_async(email, password, region):
                     "snapshots": [],
                     "work_modes": [],
                 })
-        return out
+        return cloud_key, out
     finally:
         await client.async_logout()
 
@@ -425,11 +502,11 @@ def sync_meross(email=None, password=None, region=None):
         return False, "Missing Meross email or password", []
 
     try:
-        meross_devs = asyncio.run(_meross_sync_async(em, pw, rg))
+        cloud_key, meross_devs = asyncio.run(_meross_sync_async(em, pw, rg))
     except Exception as e:
         return False, f"Meross login/sync error: {e}", []
 
-    cfg["meross"] = {"email": em, "password": pw, "region": rg}
+    cfg["meross"] = {"email": em, "password": pw, "region": rg, "key": cloud_key}
     prev_enabled = {d.get("id"): d.get("enabled", True) for d in cfg.get("devices", [])}
     for d in meross_devs:
         d["enabled"] = prev_enabled.get(d["id"], True)
@@ -440,17 +517,41 @@ def sync_meross(email=None, password=None, region=None):
 
 
 def control_meross(dev, action):
+    cfg = load_smarthome_config()
+    key = cfg["meross"].get("key", "")
+    lan_ip = dev.get("lan_ip", "")
+    turn_on = (action == "on")
+    ch = dev.get("channel", 0)
+
+    # 1. Fast path: Direct Local LAN HTTP (~20-150ms, works even if Meross MQTT broker is down!)
+    if key and lan_ip:
+        ok, msg = _meross_local_toggle(lan_ip, key, turn_on, ch)
+        if ok:
+            return True, msg
+
+    # 2. Refresh LAN IP by MAC in case DHCP changed it
+    if key and dev.get("uuid"):
+        macs = _discover_lan_macs(force_ping=False)
+        new_ip = macs.get(dev["uuid"][-12:].lower(), "")
+        if new_ip and new_ip != lan_ip:
+            ok, msg = _meross_local_toggle(new_ip, key, turn_on, ch)
+            if ok:
+                for d in cfg.get("devices", []):
+                    if d.get("id") == dev.get("id"):
+                        d["lan_ip"] = new_ip
+                save_smarthome_config(cfg)
+                return True, msg
+
+    # 3. Fallback: Cloud MQTT via meross-iot
     if not HAS_MEROSS:
         return False, "meross-iot not installed"
-    cfg = load_smarthome_config()
     em = cfg["meross"].get("email", "").strip()
     pw = cfg["meross"].get("password", "")
     rg = cfg["meross"].get("region", "eu")
     if not em or not pw:
         return False, "Missing Meross credentials"
-    turn_on = (action == "on")
     try:
-        return asyncio.run(_meross_control_async(em, pw, rg, dev.get("uuid", ""), turn_on, dev.get("channel", 0)))
+        return asyncio.run(_meross_control_async(em, pw, rg, dev.get("uuid", ""), turn_on, ch))
     except Exception as e:
         return False, f"Meross error: {e}"
 
