@@ -127,13 +127,12 @@ static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) 
 // deadlocks on mutexes, auto-sleeps when idle, and fully recreates the queue
 // if CoreAudio stalls after sleep/wake or iOS audio interruptions.
 // ---------------------------------------------------------------------------
-#define AQ_NUM_BUFS     3
+#define AQ_NUM_BUFS     4
 #define AQ_BUF_SIZE     4096
 #define AQ_RING_SIZE    65536
 #define AQ_RING_MASK    (AQ_RING_SIZE - 1)
 #define AQ_PREBUF_BYTES 12288
-#define AQ_MAX_BACKLOG  24576
-#define AQ_TARGET_BYTES 12288
+#define AQ_MAX_BACKLOG  32768
 
 static AudioQueueRef gAudioQueue = NULL;
 static AudioQueueBufferRef gAudioBufs[AQ_NUM_BUFS];
@@ -293,9 +292,9 @@ static void aqPushPCM(const void *data, uint32_t len) {
 
     uint32_t buffered = 0;
     pthread_mutex_lock(&gRingMutex);
-    // Keep latency ultra-tight (~50-70ms): if Wi-Fi bursts pile up, trim back to AQ_TARGET_BYTES
+    // Keep latency bounded without abrupt audio jumps/clicks
     if (gRingCount + len > AQ_MAX_BACKLOG) {
-        uint32_t drop = (gRingCount + len) - AQ_TARGET_BYTES;
+        uint32_t drop = (gRingCount + len) - AQ_MAX_BACKLOG;
         drop = (drop + 3U) & ~3U;
         if (drop >= gRingCount) {
             gRingRead = gRingWrite;
