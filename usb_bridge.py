@@ -44,6 +44,7 @@ MSG_ASSET_IMG = 0x05
 MSG_ARTWORK = 0x06
 MSG_CONFIRM_SHUTDOWN = 0x07
 MSG_TERM_OUT = 0x08
+MSG_AUDIO_PCM = 0x09
 
 # Frame types iPad -> PC
 MSG_OD_KEY_DOWN = 0x10
@@ -236,6 +237,11 @@ class USBDeckBridge:
         if not self.connected or not text_bytes:
             return
         self.send_frame(MSG_TERM_OUT, text_bytes)
+
+    def push_audio_pcm(self, pcm_bytes):
+        if not self.connected or not pcm_bytes:
+            return
+        self.send_frame(MSG_AUDIO_PCM, pcm_bytes)
 
     def _drop_connection(self):
         self.connected = False

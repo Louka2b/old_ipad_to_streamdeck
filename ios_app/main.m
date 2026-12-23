@@ -8,6 +8,7 @@
 
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <AudioToolbox/AudioToolbox.h>
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <netinet/in.h>
@@ -30,6 +31,7 @@
 #define MSG_ARTWORK          0x06
 #define MSG_CONFIRM_SHUTDOWN 0x07
 #define MSG_TERM_OUT         0x08
+#define MSG_AUDIO_PCM        0x09
 
 // iPad -> PC frame types
 #define MSG_OD_KEY_DOWN      0x10
@@ -97,6 +99,92 @@ static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) 
     UIImage *out = [UIImage imageWithCGImage:outCG];
     CGImageRelease(outCG);
     return out ? out : src;
+}
+
+// ---------------------------------------------------------------------------
+// Ultra-low-latency iOS 5.1.1 AudioQueue PCM Player (44.1 kHz, 16-bit Stereo)
+// Plays live PC audio streamed over USB/Wi-Fi on the iPad's speakers!
+// ---------------------------------------------------------------------------
+#define AQ_NUM_BUFS 8
+#define AQ_BUF_SIZE 4096
+
+static AudioQueueRef gAudioQueue = NULL;
+static AudioQueueBufferRef gAudioBufs[AQ_NUM_BUFS];
+static BOOL gAudioBufFree[AQ_NUM_BUFS];
+static pthread_mutex_t gAudioMutex = PTHREAD_MUTEX_INITIALIZER;
+static BOOL gAudioStarted = NO;
+
+static void aqOutputCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer) {
+    pthread_mutex_lock(&gAudioMutex);
+    for (int i = 0; i < AQ_NUM_BUFS; i++) {
+        if (gAudioBufs[i] == inBuffer) {
+            gAudioBufFree[i] = YES;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&gAudioMutex);
+}
+
+static void aqEnsureInitialized(void) {
+    if (gAudioQueue != NULL) return;
+    // Allow playback even if physical mute switch is on
+    AudioSessionInitialize(NULL, NULL, NULL, NULL);
+    UInt32 cat = kAudioSessionCategory_MediaPlayback;
+    AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(cat), &cat);
+    AudioSessionSetActive(true);
+
+    AudioStreamBasicDescription fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.mSampleRate = 44100.0;
+    fmt.mFormatID = kAudioFormatLinearPCM;
+    fmt.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
+    fmt.mBitsPerChannel = 16;
+    fmt.mChannelsPerFrame = 2;
+    fmt.mBytesPerFrame = 4;
+    fmt.mFramesPerPacket = 1;
+    fmt.mBytesPerPacket = 4;
+
+    if (AudioQueueNewOutput(&fmt, aqOutputCallback, NULL, NULL, NULL, 0, &gAudioQueue) == noErr && gAudioQueue) {
+        for (int i = 0; i < AQ_NUM_BUFS; i++) {
+            AudioQueueAllocateBuffer(gAudioQueue, AQ_BUF_SIZE, &gAudioBufs[i]);
+            gAudioBufFree[i] = YES;
+        }
+        AudioQueueSetParameter(gAudioQueue, kAudioQueueParam_Volume, 1.0f);
+    }
+}
+
+static void aqPushPCM(const void *data, uint32_t len) {
+    if (!data || len == 0) return;
+    pthread_mutex_lock(&gAudioMutex);
+    aqEnsureInitialized();
+    if (!gAudioQueue) {
+        pthread_mutex_unlock(&gAudioMutex);
+        return;
+    }
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t rem = len;
+    while (rem > 0) {
+        int slot = -1;
+        for (int i = 0; i < AQ_NUM_BUFS; i++) {
+            if (gAudioBufFree[i] && gAudioBufs[i]) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot < 0) break; // Drop excess frame if queue full (keeps latency low!)
+        uint32_t chunk = (rem > AQ_BUF_SIZE) ? AQ_BUF_SIZE : rem;
+        memcpy(gAudioBufs[slot]->mAudioData, p, chunk);
+        gAudioBufs[slot]->mAudioDataByteSize = chunk;
+        gAudioBufFree[slot] = NO;
+        AudioQueueEnqueueBuffer(gAudioQueue, gAudioBufs[slot], 0, NULL);
+        if (!gAudioStarted) {
+            AudioQueueStart(gAudioQueue, NULL);
+            gAudioStarted = YES;
+        }
+        p += chunk;
+        rem -= chunk;
+    }
+    pthread_mutex_unlock(&gAudioMutex);
 }
 
 // ---------------------------------------------------------------------------
@@ -2700,6 +2788,8 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [chunk release];
                         });
                     }
+                } else if (mtype == MSG_AUDIO_PCM && len > 0) {
+                    aqPushPCM([buf bytes], len);
                 } else if (mtype == MSG_ARTWORK && len > 0) {
                     UIImage *art = [[UIImage imageWithData:buf] retain];
                     if (art) {

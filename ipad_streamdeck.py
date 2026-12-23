@@ -445,6 +445,8 @@ def _read_audio_sinks():
         cur_desc = None
         def _is_hidden_sink(name, desc):
             low = ((name or "") + " " + (desc or "")).lower()
+            if "ipad_speaker" in low:
+                return False
             return (
                 ("audio_duplique_casque" in low)
                 or ("sortie virtuelle" in low)
@@ -1636,6 +1638,63 @@ def _init_usb_bridge():
     USB_BRIDGE.start()
 
 
+def _ipad_audio_streamer_loop():
+    """Streams live 44.1kHz 16-bit stereo PCM from PipeWire 'ipad_speaker.monitor' to iPad when active."""
+    proc = None
+    while True:
+        try:
+            active_ipad = False
+            if USB_BRIDGE is not None and USB_BRIDGE.connected and shutil.which("parec"):
+                for s in (_widget_cache.get("sinks") or []):
+                    if s.get("name") == "ipad_speaker" and s.get("active"):
+                        active_ipad = True
+                        break
+            if active_ipad:
+                if proc is None or proc.poll() is not None:
+                    proc = subprocess.Popen(
+                        [
+                            "parec",
+                            "--device=ipad_speaker.monitor",
+                            "--format=s16le",
+                            "--rate=44100",
+                            "--channels=2",
+                            "--latency-msec=25",
+                        ],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    print("[Audio-iPad] Streaming audio PC -> iPad 1 demarre !", flush=True)
+                chunk = proc.stdout.read(4096)
+                if not chunk:
+                    proc.terminate()
+                    proc = None
+                    time.sleep(0.3)
+                    continue
+                if USB_BRIDGE is not None and USB_BRIDGE.connected:
+                    USB_BRIDGE.push_audio_pcm(chunk)
+            else:
+                if proc is not None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    proc = None
+                    print("[Audio-iPad] Streaming audio PC -> iPad 1 arrete.", flush=True)
+                time.sleep(0.5)
+        except Exception:
+            if proc is not None:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                proc = None
+            time.sleep(1.0)
+
+
 def main():
     try:
         cfg = load_config()
@@ -1645,6 +1704,7 @@ def main():
     threading.Thread(target=_widget_worker_loop, daemon=True).start()
     threading.Thread(target=_monitor_worker_loop, daemon=True).start()
     _init_usb_bridge()
+    threading.Thread(target=_ipad_audio_streamer_loop, daemon=True).start()
     ip = get_lan_ip()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), StreamDeckHandler)
     print("======================================================")

@@ -21,7 +21,7 @@ LD_LIBRARY_PATH="$COMPAT" "$TC/bin/clang" \
   -B"$TC/bin" \
   -fno-objc-arc -Os -fno-optimize-sibling-calls \
   -nostartfiles -Wl,-e,_start \
-  -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -lSystem \
+  -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore -framework AudioToolbox -lSystem \
   "$SCRIPT_DIR/main.m" \
   -o "$APP_DIR/iPadStreamDeck"
 
