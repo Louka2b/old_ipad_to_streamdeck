@@ -128,12 +128,12 @@ static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) 
 // if CoreAudio stalls after sleep/wake or iOS audio interruptions.
 // ---------------------------------------------------------------------------
 #define AQ_NUM_BUFS     3
-#define AQ_BUF_SIZE     2048
+#define AQ_BUF_SIZE     4096
 #define AQ_RING_SIZE    65536
 #define AQ_RING_MASK    (AQ_RING_SIZE - 1)
-#define AQ_PREBUF_BYTES 6144
-#define AQ_MAX_BACKLOG  12288
-#define AQ_TARGET_BYTES 6144
+#define AQ_PREBUF_BYTES 12288
+#define AQ_MAX_BACKLOG  24576
+#define AQ_TARGET_BYTES 12288
 
 static AudioQueueRef gAudioQueue = NULL;
 static AudioQueueBufferRef gAudioBufs[AQ_NUM_BUFS];
