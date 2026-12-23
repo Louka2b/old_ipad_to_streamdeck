@@ -226,9 +226,12 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
   <div class="panel" style="margin-bottom:22px;">
     <h2>
       <span>Synced Devices</span>
-      <span id="devCount" class="badge">0 devices</span>
+      <div class="row">
+        <button id="hiddenToggle" class="btn btn-ghost btn-sm" style="display:none" onclick="toggleShowHidden()">Show hidden (0)</button>
+        <span id="devCount" class="badge">0 devices</span>
+      </div>
     </h2>
-    <p class="sub">Uncheck devices you don't want on your iPad or in Automations. Only checked devices sync to your iPad!</p>
+    <p class="sub">Click ✕ to hide devices you don't want to see. Only visible devices sync to your iPad and Automations.</p>
     <div id="devicesGrid" class="devices-grid"></div>
   </div>
 
@@ -279,6 +282,12 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
 
 <script>
 let STATE = { devices: [], automations: { on_boot: { enabled: true, actions: [] }, on_shutdown: { enabled: true, actions: [] } } };
+let SHOW_HIDDEN = false;
+
+function toggleShowHidden() {
+  SHOW_HIDDEN = !SHOW_HIDDEN;
+  renderDevices();
+}
 
 function toast(msg) {
   const t = document.getElementById('toast');
@@ -323,10 +332,21 @@ async function loadState() {
 
 function renderDevices() {
   const grid = document.getElementById('devicesGrid');
-  const devs = STATE.devices || [];
-  document.getElementById('devCount').textContent = devs.length + ' device' + (devs.length === 1 ? '' : 's');
+  const allDevs = STATE.devices || [];
+  const visibleDevs = allDevs.filter(d => d.enabled !== false);
+  const hiddenCount = allDevs.length - visibleDevs.length;
+  const ht = document.getElementById('hiddenToggle');
+  if (hiddenCount > 0) {
+    ht.style.display = 'inline-block';
+    ht.textContent = SHOW_HIDDEN ? 'Hide hidden' : ('Show hidden (' + hiddenCount + ')');
+  } else {
+    ht.style.display = 'none';
+    SHOW_HIDDEN = false;
+  }
+  const devs = SHOW_HIDDEN ? allDevs : visibleDevs;
+  document.getElementById('devCount').textContent = visibleDevs.length + ' active';
   if (!devs.length) {
-    grid.innerHTML = '<div class="sub">No devices synced yet. Enter your Govee API key or Meross account above and click Sync.</div>';
+    grid.innerHTML = '<div class="sub">No visible devices. Sync an account above or click "Show hidden" to restore hidden devices.</div>';
     return;
   }
   grid.innerHTML = '';
@@ -361,19 +381,19 @@ function renderDevices() {
         </div>`;
       }
     }
+    const hideOrRestoreBtn = enabled
+      ? `<button class="btn btn-ghost btn-sm" title="Hide device" onclick="${dev.brand === 'googlehome' ? `removeDev('${dev.id}')` : `toggleDev('${dev.id}', false)`}">✕</button>`
+      : `<button class="btn btn-sm" title="Restore device" onclick="toggleDev('${dev.id}', true)">Restore</button>`;
     card.innerHTML = `
       <div class="dev-head">
         <div>
-          <label class="switch-lbl" style="margin-bottom:4px">
-            <input type="checkbox" ${enabled ? 'checked' : ''} onchange="toggleDev('${dev.id}', this.checked)">
-            <span class="dev-brand">${dev.brand}</span>${offTag}
-          </label>
+          <div class="dev-brand">${dev.brand}${offTag}</div>
           <div class="dev-name">${dev.name}</div>
         </div>
         <div class="row">
           <button class="btn btn-green btn-sm" onclick="ctrl('${dev.id}','on')">ON</button>
           <button class="btn btn-red btn-sm" onclick="ctrl('${dev.id}','off')">OFF</button>
-          ${dev.brand === 'googlehome' ? `<button class="btn btn-ghost btn-sm" onclick="removeDev('${dev.id}')">✕</button>` : ''}
+          ${hideOrRestoreBtn}
         </div>
       </div>
       ${extra}`;
