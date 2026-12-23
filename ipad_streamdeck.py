@@ -245,10 +245,18 @@ OPENDECK = OpenDeckState()
 USB_BRIDGE = None
 
 
+_decoded_uri_cache = {}
+_decoded_uri_order = []
+
+
 def decode_image_for_ios5(data_uri):
-    """Decode data URI to crisp iOS 5.1.1-safe binary image (zero-copy fast path for PNG/JPEG)."""
+    """Decode data URI to ultra-compact iOS 5.1.1-safe JPEG/PNG (cached by content hash)."""
     if not isinstance(data_uri, str) or "," not in data_uri:
         return None, None
+    key = hashlib.blake2b(data_uri.encode("latin1", "ignore"), digest_size=12).digest()
+    cached = _decoded_uri_cache.get(key)
+    if cached is not None:
+        return cached
     try:
         header, b64 = data_uri.split(",", 1)
         raw = base64.b64decode(b64)
@@ -259,17 +267,30 @@ def decode_image_for_ios5(data_uri):
             ctype = "image/svg+xml"
         elif "image/gif" in header:
             ctype = "image/gif"
-        # Fast path: already small PNG/JPEG/GIF/SVG -> zero PIL overhead
-        if "webp" not in header and len(raw) <= 65536:
-            return raw, ctype
+        res = (raw, ctype)
+        # Compress non-SVG icons to 144x144 opaque JPEG (~5KB vs ~45KB PNG) for 5x faster Wi-Fi & A4 decode!
         if HAS_PIL and ctype != "image/svg+xml":
             im = Image.open(io.BytesIO(raw))
-            if im.width > 144 or im.height > 144 or "webp" in header:
-                im.thumbnail((144, 144))
-                buf = io.BytesIO()
-                im.save(buf, format="PNG", compress_level=1)
-                return buf.getvalue(), "image/png"
-        return raw, ctype
+            if im.width > 144 or im.height > 144:
+                im.thumbnail((144, 144), Image.BILINEAR)
+            if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                im = im.convert("RGBA")
+                bg = Image.new("RGB", im.size, (11, 13, 18))
+                bg.paste(im, mask=im.split()[3])
+                im = bg
+            elif im.mode != "RGB":
+                im = im.convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=84, optimize=False)
+            jpg = buf.getvalue()
+            if len(jpg) < len(raw) or "webp" in header:
+                res = (jpg, "image/jpeg")
+        _decoded_uri_cache[key] = res
+        _decoded_uri_order.append(key)
+        if len(_decoded_uri_order) > 128:
+            old = _decoded_uri_order.pop(0)
+            _decoded_uri_cache.pop(old, None)
+        return res
     except Exception:
         return None, None
 
@@ -475,6 +496,73 @@ def _read_ram_detail():
         return "--%", ""
 
 
+_ipad_null_module_id = None
+_audio_none_active = False
+
+
+def _ensure_ipad_null_sink():
+    """Dynamically create the temporary ipad_speaker PipeWire null-sink only when manually selected."""
+    global _ipad_null_module_id
+    if IS_WINDOWS or not shutil.which("pactl"):
+        return
+    try:
+        out = subprocess.check_output(
+            ["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0
+        ).decode("utf-8", "replace")
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "ipad_speaker":
+                return
+        mod_id = subprocess.check_output(
+            [
+                "pactl", "load-module", "module-null-sink",
+                "sink_name=ipad_speaker",
+                "sink_properties=device.description=iPad_1_(Haut-parleur)",
+                "rate=44100", "channels=2",
+            ],
+            stderr=subprocess.DEVNULL, timeout=2.0
+        ).decode("utf-8", "replace").strip()
+        if mod_id.isdigit():
+            _ipad_null_module_id = mod_id
+        # Brief wait for PipeWire to register the sink
+        for _ in range(10):
+            time.sleep(0.05)
+            out = subprocess.check_output(
+                ["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0
+            ).decode("utf-8", "replace")
+            if any(len(l.split()) >= 2 and l.split()[1] == "ipad_speaker" for l in out.splitlines()):
+                break
+    except Exception:
+        pass
+
+
+def _unload_ipad_null_sink():
+    """Remove the temporary ipad_speaker sink so it never clutters PC sound settings."""
+    global _ipad_null_module_id
+    if IS_WINDOWS or not shutil.which("pactl"):
+        return
+    try:
+        if _ipad_null_module_id:
+            subprocess.run(
+                ["pactl", "unload-module", str(_ipad_null_module_id)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0
+            )
+            _ipad_null_module_id = None
+        out = subprocess.check_output(
+            ["pactl", "list", "short", "modules"], stderr=subprocess.DEVNULL, timeout=1.0
+        ).decode("utf-8", "replace")
+        for line in out.splitlines():
+            if "module-null-sink" in line and "sink_name=ipad_speaker" in line:
+                mid = line.split()[0]
+                if mid.isdigit():
+                    subprocess.run(
+                        ["pactl", "unload-module", mid],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0
+                    )
+    except Exception:
+        pass
+
+
 def _read_audio_sinks():
     if IS_WINDOWS:
         return win_backend.read_audio_sinks()
@@ -507,7 +595,8 @@ def _read_audio_sinks():
             s = line.strip()
             if s.startswith("Sink #"):
                 if cur_name and not _is_hidden_sink(cur_name, cur_desc):
-                    sinks.append({"name": cur_name, "label": cur_desc or cur_name, "active": cur_name == default_sink})
+                    lbl = "iPad 1 (Haut-parleur)" if cur_name == "ipad_speaker" else (cur_desc or cur_name)
+                    sinks.append({"name": cur_name, "label": lbl, "active": cur_name == default_sink})
                 cur_name = None
                 cur_desc = None
             elif s.startswith("Name:"):
@@ -515,13 +604,30 @@ def _read_audio_sinks():
             elif s.startswith("Description:"):
                 cur_desc = s.split(":", 1)[1].strip()
         if cur_name and not _is_hidden_sink(cur_name, cur_desc):
-            sinks.append({"name": cur_name, "label": cur_desc or cur_name, "active": cur_name == default_sink})
+            lbl = "iPad 1 (Haut-parleur)" if cur_name == "ipad_speaker" else (cur_desc or cur_name)
+            sinks.append({"name": cur_name, "label": lbl, "active": cur_name == default_sink})
+        # Always offer iPad speaker as an on-demand option on the iPad (unloaded from PC settings when inactive)
+        if not any(sk.get("name") == "ipad_speaker" for sk in sinks):
+            sinks.append({"name": "ipad_speaker", "label": "iPad 1 (Haut-parleur)", "active": False})
+
+        global _audio_none_active
+        if _audio_none_active:
+            if any(sk.get("name") == "ipad_speaker" and sk.get("active") for sk in sinks):
+                _audio_none_active = False
+            elif any(sk.get("active") for sk in sinks) and not _is_sink_muted():
+                _audio_none_active = False
+        if _audio_none_active:
+            for sk in sinks:
+                sk["active"] = False
+        none_active = _audio_none_active or (not any(sk.get("active") for sk in sinks))
+        sinks.append({"name": "none", "label": "Aucune sortie (Rien)", "active": none_active})
         return sinks[:6]
     except Exception:
         return []
 
 
 def _set_default_audio_sink(sink_name):
+    global _audio_none_active
     if IS_WINDOWS:
         win_backend.set_default_audio_sink(sink_name)
         _widget_cache["sinks"] = _read_audio_sinks()
@@ -529,6 +635,25 @@ def _set_default_audio_sink(sink_name):
     if not shutil.which("pactl") or not sink_name:
         return
     try:
+        if sink_name == "none":
+            _audio_none_active = True
+            _unload_ipad_null_sink()
+            if shutil.which("wpctl"):
+                subprocess.run(["wpctl", "clear-default", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+            try:
+                out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+                for line in out.splitlines():
+                    if line.strip():
+                        subprocess.run(["pactl", "set-sink-mute", line.split()[0], "1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+            except Exception:
+                pass
+            _widget_cache["sinks"] = _read_audio_sinks()
+            return
+
+        _audio_none_active = False
+        if sink_name == "ipad_speaker":
+            _ensure_ipad_null_sink()
+
         # 1. Find numeric PipeWire node ID for wpctl + set default on both pactl and wpctl
         sinks_out = subprocess.check_output(
             ["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0
@@ -564,6 +689,9 @@ def _set_default_audio_sink(sink_name):
                 is_internal = True
         if cur_id and not is_internal:
             subprocess.run(["pactl", "move-sink-input", cur_id, sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+
+        if sink_name != "ipad_speaker":
+            _unload_ipad_null_sink()
 
         _widget_cache["sinks"] = _read_audio_sinks()
     except Exception:
@@ -787,6 +915,9 @@ def _read_volume():
 
 
 def _read_media():
+    title = (CIDER_NP.info.get("title") or "").strip()
+    if title:
+        return (title[:14] + "...") if len(title) > 15 else title
     try:
         if shutil.which("playerctl"):
             out = subprocess.check_output(
@@ -1951,6 +2082,7 @@ def _ipad_audio_streamer_loop():
                             pass
                     proc = None
                     pending = b""
+                    _unload_ipad_null_sink()
                     print("[Audio-iPad] Streaming audio PC -> iPad 1 arrete.", flush=True)
                 time.sleep(0.35)
         except Exception:

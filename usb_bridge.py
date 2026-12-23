@@ -5,6 +5,7 @@ Native USB 2.0 usbmuxd bridge for the iPad 1 Objective-C Stream Deck app.
 - Binary length-prefixed frame protocol (<1ms latency, zero Wi-Fi needed).
 """
 
+from collections import OrderedDict
 import json
 import os
 import plistlib
@@ -48,6 +49,16 @@ MSG_ARTWORK = 0x06
 MSG_CONFIRM_SHUTDOWN = 0x07
 MSG_TERM_OUT = 0x08
 MSG_AUDIO_PCM = 0x09
+MSG_OD_IMG_REF = 0x0A
+OD_IMG_CACHE_MAX = 64
+
+
+def _fnv1a_64(data):
+    h = 0xCBF29CE484222325
+    for b in data:
+        h ^= b
+        h = (h * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
 
 # Frame types iPad -> PC
 MSG_OD_KEY_DOWN = 0x10
@@ -161,6 +172,7 @@ class USBDeckBridge:
         self.connected = False
         self.device_serial = None
         self._sent_app_icons = set()
+        self._od_sent_hashes = OrderedDict()  # uint64 fnv1a -> True (mirrors iPad 64-entry LRU)
         self._running = True
         self._od_lock = threading.Lock()
         self._od_cond = threading.Condition(self._od_lock)
@@ -272,8 +284,18 @@ class USBDeckBridge:
             for pos, raw_bytes in items:
                 if not self.connected:
                     break
-                payload = struct.pack(">B", int(pos)) + raw_bytes
-                self.send_frame(MSG_OD_IMG, payload)
+                if not raw_bytes:
+                    self.send_frame(MSG_OD_IMG, struct.pack(">B", int(pos)))
+                    continue
+                h = _fnv1a_64(raw_bytes)
+                if h in self._od_sent_hashes:
+                    self._od_sent_hashes.move_to_end(h)
+                    self.send_frame(MSG_OD_IMG_REF, struct.pack(">BQ", int(pos), h))
+                else:
+                    if self.send_frame(MSG_OD_IMG, struct.pack(">B", int(pos)) + raw_bytes):
+                        self._od_sent_hashes[h] = True
+                        if len(self._od_sent_hashes) > OD_IMG_CACHE_MAX:
+                            self._od_sent_hashes.popitem(last=False)
 
     def push_artwork(self, raw_bytes):
         if not self.connected or not raw_bytes:
@@ -298,6 +320,7 @@ class USBDeckBridge:
     def _drop_connection(self):
         self.connected = False
         self._sent_app_icons.clear()
+        self._od_sent_hashes.clear()
         with self._od_cond:
             self._od_clear_pending = False
             self._od_img_pending.clear()

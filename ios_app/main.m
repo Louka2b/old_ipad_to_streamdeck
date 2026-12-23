@@ -32,6 +32,17 @@
 #define MSG_CONFIRM_SHUTDOWN 0x07
 #define MSG_TERM_OUT         0x08
 #define MSG_AUDIO_PCM        0x09
+#define MSG_OD_IMG_REF       0x0A
+#define OD_IMG_CACHE_MAX     64
+
+static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (uint32_t i = 0; i < len; i++) {
+        h ^= (uint64_t)data[i];
+        h *= 0x100000001B3ULL;
+    }
+    return h;
+}
 
 // iPad -> PC frame types
 #define MSG_OD_KEY_DOWN      0x10
@@ -103,53 +114,123 @@ static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) 
 
 // ---------------------------------------------------------------------------
 // Ultra-low-latency iOS 5.1.1 AudioQueue PCM Player (44.1 kHz, 16-bit Stereo)
-// Plays live PC audio streamed over USB/Wi-Fi on the iPad's speakers!
+// Pull-model ring buffer: never starves AudioQueue on Wi-Fi jitter, never
+// deadlocks on mutexes, auto-sleeps when idle, and fully recreates the queue
+// if CoreAudio stalls after sleep/wake or iOS audio interruptions.
 // ---------------------------------------------------------------------------
-#define AQ_NUM_BUFS 16
-#define AQ_BUF_SIZE 4096
+#define AQ_NUM_BUFS     4
+#define AQ_BUF_SIZE     4096
+#define AQ_RING_SIZE    131072
+#define AQ_RING_MASK    (AQ_RING_SIZE - 1)
+#define AQ_PREBUF_BYTES 12288
+#define AQ_MAX_BACKLOG  49152
 
 static AudioQueueRef gAudioQueue = NULL;
 static AudioQueueBufferRef gAudioBufs[AQ_NUM_BUFS];
-static BOOL gAudioBufFree[AQ_NUM_BUFS];
-static pthread_mutex_t gAudioMutex = PTHREAD_MUTEX_INITIALIZER;
-static int gAudioQueuedCount = 0;
-static int gAudioFullDrops = 0;
-static BOOL gAudioStarted = NO;
+static BOOL gAudioSessionInited = NO;
+static volatile BOOL gAudioRunning = NO;
+static volatile double gAudioLastCbTime = 0.0;
+static volatile double gAudioLastPushTime = 0.0;
+
+static uint8_t gAudioRing[AQ_RING_SIZE];
+static uint32_t gRingRead = 0;
+static uint32_t gRingWrite = 0;
+static uint32_t gRingCount = 0;
+
+static pthread_mutex_t gRingMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t gAqCtrlMutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void aqCopy32(uint8_t *dst, const uint8_t *src, uint32_t len) {
+    uint32_t words = len >> 2;
+    uint32_t *d = (uint32_t *)dst;
+    const uint32_t *s = (const uint32_t *)src;
+    for (uint32_t i = 0; i < words; i++) {
+        d[i] = s[i];
+        asm volatile("" ::: "memory");
+    }
+}
+
+static void aqZero32(uint8_t *dst, uint32_t len) {
+    uint32_t words = len >> 2;
+    uint32_t *d = (uint32_t *)dst;
+    for (uint32_t i = 0; i < words; i++) {
+        d[i] = 0;
+        asm volatile("" ::: "memory");
+    }
+}
+
+static void aqReadRing(uint8_t *dst, uint32_t len) {
+    uint32_t got = 0;
+    pthread_mutex_lock(&gRingMutex);
+    uint32_t avail = gRingCount;
+    if (avail > len) avail = len;
+    avail &= ~3U; // 4-byte 16-bit stereo sample alignment
+    if (avail > 0) {
+        uint32_t first = AQ_RING_SIZE - gRingRead;
+        if (first > avail) first = avail;
+        aqCopy32(dst, gAudioRing + gRingRead, first);
+        if (avail > first) {
+            aqCopy32(dst + first, gAudioRing, avail - first);
+        }
+        gRingRead = (gRingRead + avail) & AQ_RING_MASK;
+        gRingCount -= avail;
+        got = avail;
+    }
+    pthread_mutex_unlock(&gRingMutex);
+    if (got < len) {
+        aqZero32(dst + got, len - got);
+    }
+}
+
+static void aqDestroyQueueLocked(void) {
+    gAudioRunning = NO;
+    AudioQueueRef q = gAudioQueue;
+    gAudioQueue = NULL;
+    for (int i = 0; i < AQ_NUM_BUFS; i++) gAudioBufs[i] = NULL;
+    if (q) {
+        AudioQueueStop(q, true);
+        AudioQueueDispose(q, true);
+    }
+}
 
 static void aqInterruptionListener(void *inClientData, UInt32 inInterruptionState) {
-    pthread_mutex_lock(&gAudioMutex);
+    pthread_mutex_lock(&gAqCtrlMutex);
     if (inInterruptionState == kAudioSessionBeginInterruption) {
-        gAudioStarted = NO;
+        gAudioRunning = NO;
         if (gAudioQueue) AudioQueuePause(gAudioQueue);
     } else if (inInterruptionState == kAudioSessionEndInterruption) {
+        // Destroy stale queue so next incoming PCM frame cleanly recreates & primes it
+        aqDestroyQueueLocked();
         AudioSessionSetActive(true);
-        if (gAudioQueue && gAudioQueuedCount > 0) {
-            if (AudioQueueStart(gAudioQueue, NULL) == noErr) gAudioStarted = YES;
-        }
     }
-    pthread_mutex_unlock(&gAudioMutex);
+    pthread_mutex_unlock(&gAqCtrlMutex);
 }
 
 static void aqOutputCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer) {
-    pthread_mutex_lock(&gAudioMutex);
-    for (int i = 0; i < AQ_NUM_BUFS; i++) {
-        if (gAudioBufs[i] == inBuffer) {
-            gAudioBufFree[i] = YES;
-            if (gAudioQueuedCount > 0) gAudioQueuedCount--;
-            break;
-        }
+    double now = CFAbsoluteTimeGetCurrent();
+    gAudioLastCbTime = now;
+    if (!gAudioRunning || inAQ != gAudioQueue) {
+        return;
     }
-    gAudioFullDrops = 0;
-    if (gAudioQueuedCount == 0) {
-        gAudioStarted = NO;
+    // Auto-idle after 3s without packets from PC (saves CPU when switching sinks)
+    if (gAudioLastPushTime > 0.0 && (now - gAudioLastPushTime) > 3.0) {
+        gAudioRunning = NO;
+        return;
     }
-    pthread_mutex_unlock(&gAudioMutex);
+    aqReadRing((uint8_t *)inBuffer->mAudioData, AQ_BUF_SIZE);
+    inBuffer->mAudioDataByteSize = AQ_BUF_SIZE;
+    if (AudioQueueEnqueueBuffer(inAQ, inBuffer, 0, NULL) != noErr) {
+        gAudioRunning = NO;
+    }
 }
 
-static void aqEnsureInitialized(void) {
-    if (gAudioQueue != NULL) return;
-    // Allow playback even if physical mute switch is on
-    AudioSessionInitialize(NULL, NULL, aqInterruptionListener, NULL);
+static void aqStartQueueLocked(double now) {
+    aqDestroyQueueLocked();
+
+    if (!gAudioSessionInited) {
+        AudioSessionInitialize(CFRunLoopGetMain(), kCFRunLoopCommonModes, aqInterruptionListener, NULL);
+        gAudioSessionInited = YES;
+    }
     UInt32 cat = kAudioSessionCategory_MediaPlayback;
     AudioSessionSetProperty(kAudioSessionProperty_AudioCategory, sizeof(cat), &cat);
     AudioSessionSetActive(true);
@@ -165,71 +246,82 @@ static void aqEnsureInitialized(void) {
     fmt.mFramesPerPacket = 1;
     fmt.mBytesPerPacket = 4;
 
-    if (AudioQueueNewOutput(&fmt, aqOutputCallback, NULL, NULL, NULL, 0, &gAudioQueue) == noErr && gAudioQueue) {
-        for (int i = 0; i < AQ_NUM_BUFS; i++) {
-            AudioQueueAllocateBuffer(gAudioQueue, AQ_BUF_SIZE, &gAudioBufs[i]);
-            gAudioBufFree[i] = YES;
+    AudioQueueRef q = NULL;
+    if (AudioQueueNewOutput(&fmt, aqOutputCallback, NULL, NULL, NULL, 0, &q) != noErr || !q) {
+        return;
+    }
+    gAudioQueue = q;
+    AudioQueueSetParameter(q, kAudioQueueParam_Volume, 1.0f);
+
+    for (int i = 0; i < AQ_NUM_BUFS; i++) {
+        if (AudioQueueAllocateBuffer(q, AQ_BUF_SIZE, &gAudioBufs[i]) != noErr || !gAudioBufs[i]) {
+            aqDestroyQueueLocked();
+            return;
         }
-        AudioQueueSetParameter(gAudioQueue, kAudioQueueParam_Volume, 1.0f);
+        aqReadRing((uint8_t *)gAudioBufs[i]->mAudioData, AQ_BUF_SIZE);
+        gAudioBufs[i]->mAudioDataByteSize = AQ_BUF_SIZE;
+        if (AudioQueueEnqueueBuffer(q, gAudioBufs[i], 0, NULL) != noErr) {
+            aqDestroyQueueLocked();
+            return;
+        }
+    }
+
+    gAudioLastCbTime = now;
+    gAudioRunning = YES;
+    if (AudioQueueStart(q, NULL) != noErr) {
+        aqDestroyQueueLocked();
     }
 }
 
 static void aqPushPCM(const void *data, uint32_t len) {
-    if (!data || len == 0) return;
-    pthread_mutex_lock(&gAudioMutex);
-    aqEnsureInitialized();
-    if (!gAudioQueue) {
-        pthread_mutex_unlock(&gAudioMutex);
+    if (!data || len < 4) return;
+    len &= ~3U;
+    if (len > AQ_MAX_BACKLOG) {
+        data = (const uint8_t *)data + (len - AQ_MAX_BACKLOG);
+        len = AQ_MAX_BACKLOG;
+    }
+
+    uint32_t buffered = 0;
+    pthread_mutex_lock(&gRingMutex);
+    // Keep latency bounded if Wi-Fi bursts arrive faster than playback
+    if (gRingCount + len > AQ_MAX_BACKLOG) {
+        uint32_t drop = (gRingCount + len) - AQ_MAX_BACKLOG;
+        drop = (drop + 3U) & ~3U;
+        if (drop >= gRingCount) {
+            gRingRead = gRingWrite;
+            gRingCount = 0;
+        } else {
+            gRingRead = (gRingRead + drop) & AQ_RING_MASK;
+            gRingCount -= drop;
+        }
+    }
+    uint32_t first = AQ_RING_SIZE - gRingWrite;
+    if (first > len) first = len;
+    aqCopy32(gAudioRing + gRingWrite, (const uint8_t *)data, first);
+    if (len > first) {
+        aqCopy32(gAudioRing, (const uint8_t *)data + first, len - first);
+    }
+    gRingWrite = (gRingWrite + len) & AQ_RING_MASK;
+    gRingCount += len;
+    buffered = gRingCount;
+    pthread_mutex_unlock(&gRingMutex);
+
+    double now = CFAbsoluteTimeGetCurrent();
+    gAudioLastPushTime = now;
+
+    // Fast path: already running and callback is alive
+    if (gAudioRunning && (now - gAudioLastCbTime) <= 1.5) {
         return;
     }
-    const uint8_t *p = (const uint8_t *)data;
-    uint32_t rem = len;
-    while (rem > 0) {
-        int slot = -1;
-        for (int i = 0; i < AQ_NUM_BUFS; i++) {
-            if (gAudioBufFree[i] && gAudioBufs[i]) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot < 0) {
-            // Self-heal if AudioQueue stalled after iPad sleep/wake or iOS audio interruption!
-            gAudioFullDrops++;
-            if (gAudioFullDrops >= 8) {
-                gAudioFullDrops = 0;
-                gAudioStarted = NO;
-                pthread_mutex_unlock(&gAudioMutex);
-                AudioQueueStop(gAudioQueue, true);
-                AudioQueueReset(gAudioQueue);
-                pthread_mutex_lock(&gAudioMutex);
-                for (int i = 0; i < AQ_NUM_BUFS; i++) gAudioBufFree[i] = YES;
-                gAudioQueuedCount = 0;
-                AudioSessionSetActive(true);
-                slot = 0;
-            } else {
-                break;
-            }
-        }
-        gAudioFullDrops = 0;
-        uint32_t chunk = (rem > AQ_BUF_SIZE) ? AQ_BUF_SIZE : rem;
-        chunk &= ~3U; // Strictly enforce 4-byte 16-bit stereo sample alignment!
-        if (chunk == 0) break;
-        uint8_t *dst = (uint8_t *)gAudioBufs[slot]->mAudioData;
-        for (uint32_t k = 0; k < chunk; k++) dst[k] = p[k];
-        gAudioBufs[slot]->mAudioDataByteSize = chunk;
-        gAudioBufFree[slot] = NO;
-        gAudioQueuedCount++;
-        AudioQueueEnqueueBuffer(gAudioQueue, gAudioBufs[slot], 0, NULL);
-        if (!gAudioStarted && gAudioQueuedCount >= 2) {
-            AudioSessionSetActive(true);
-            if (AudioQueueStart(gAudioQueue, NULL) == noErr) {
-                gAudioStarted = YES;
-            }
-        }
-        p += chunk;
-        rem -= chunk;
+
+    pthread_mutex_lock(&gAqCtrlMutex);
+    if (gAudioRunning && (now - gAudioLastCbTime) > 1.5) {
+        // Watchdog: CoreAudio stalled (e.g. mediaserverd reset / sleep-wake) -> full recreate!
+        aqStartQueueLocked(now);
+    } else if (!gAudioRunning && buffered >= AQ_PREBUF_BYTES) {
+        aqStartQueueLocked(now);
     }
-    pthread_mutex_unlock(&gAudioMutex);
+    pthread_mutex_unlock(&gAqCtrlMutex);
 }
 
 // ---------------------------------------------------------------------------
@@ -528,6 +620,8 @@ static float parseWidgetPercent(NSString *val) {
     NSDictionary *_widgets;
     NSDictionary *_toggleStates;
     NSMutableDictionary *_odImages;     // NSNumber(pos) -> UIImage
+    NSMutableDictionary *_odImgCache;   // NSNumber(uint64 hash) -> pre-rounded UIImage (LRU 64)
+    NSMutableArray *_odImgCacheOrder;
     NSMutableDictionary *_assetImages;  // NSString(path) -> UIImage
     NSMutableDictionary *_odButtons;    // NSNumber(pos) -> UIButton
     NSMutableDictionary *_widgetLabels; // NSNumber(btnIdx) -> UILabel
@@ -559,6 +653,8 @@ static float parseWidgetPercent(NSString *val) {
     self = [super init];
     if (self) {
         _odImages = [[NSMutableDictionary alloc] init];
+        _odImgCache = [[NSMutableDictionary alloc] initWithCapacity:OD_IMG_CACHE_MAX];
+        _odImgCacheOrder = [[NSMutableArray alloc] initWithCapacity:OD_IMG_CACHE_MAX];
         _assetImages = [[NSMutableDictionary alloc] init];
         _odButtons = [[NSMutableDictionary alloc] init];
         _widgetLabels = [[NSMutableDictionary alloc] init];
@@ -2910,13 +3006,25 @@ static int recv_exact(int fd, void *buf, size_t n) {
                     const uint8_t *bytes = (const uint8_t *)[buf bytes];
                     NSInteger pos = bytes[0];
                     if (len > 1) {
+                        uint64_t h = fnv1a_64(bytes + 1, len - 1);
+                        NSNumber *hKey = [NSNumber numberWithUnsignedLongLong:h];
                         NSData *imgData = [buf subdataWithRange:NSMakeRange(1, len - 1)];
                         UIImage *raw = [UIImage imageWithData:imgData];
                         if (raw) {
                             UIImage *rounded = [makeRoundedKeyImage(raw, _odKeySize, 16.0f) retain];
+                            [hKey retain];
                             dispatch_async(dispatch_get_main_queue(), ^{
+                                [_odImgCache setObject:rounded forKey:hKey];
+                                [_odImgCacheOrder removeObject:hKey];
+                                [_odImgCacheOrder addObject:hKey];
+                                if ([_odImgCacheOrder count] > OD_IMG_CACHE_MAX) {
+                                    NSNumber *evict = [_odImgCacheOrder objectAtIndex:0];
+                                    [_odImgCache removeObjectForKey:evict];
+                                    [_odImgCacheOrder removeObjectAtIndex:0];
+                                }
                                 [self applyDecodedODImage:rounded forPos:pos];
                                 [rounded release];
+                                [hKey release];
                             });
                         }
                     } else {
@@ -2924,6 +3032,21 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [self applyDecodedODImage:nil forPos:pos];
                         });
                     }
+                } else if (mtype == MSG_OD_IMG_REF && len >= 9) {
+                    const uint8_t *bytes = (const uint8_t *)[buf bytes];
+                    NSInteger pos = bytes[0];
+                    uint64_t h = 0;
+                    for (int k = 0; k < 8; k++) h = (h << 8) | (uint64_t)bytes[1 + k];
+                    NSNumber *hKey = [[NSNumber numberWithUnsignedLongLong:h] retain];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        UIImage *cached = [_odImgCache objectForKey:hKey];
+                        if (cached) {
+                            [_odImgCacheOrder removeObject:hKey];
+                            [_odImgCacheOrder addObject:hKey];
+                            [self applyDecodedODImage:cached forPos:pos];
+                        }
+                        [hKey release];
+                    });
                 } else if (mtype == MSG_ASSET_IMG && len >= 3) {
                     const uint8_t *bytes = (const uint8_t *)[buf bytes];
                     uint16_t nameLen = ((uint16_t)bytes[0] << 8) | (uint16_t)bytes[1];
@@ -2950,7 +3073,18 @@ static int recv_exact(int fd, void *buf, size_t n) {
                 } else if (mtype == MSG_OD_CLEAR) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         [_odImages removeAllObjects];
-                        [self rebuildOpenDeckView];
+                        if ([_odButtons count] > 0) {
+                            UIColor *emptyBg = [UIColor colorWithRed:0.067f green:0.078f blue:0.110f alpha:1.0f];
+                            CGColorRef emptyBd = [UIColor colorWithRed:0.12f green:0.14f blue:0.19f alpha:1.0f].CGColor;
+                            for (NSNumber *k in _odButtons) {
+                                UIButton *btn = [_odButtons objectForKey:k];
+                                [btn setImage:nil forState:UIControlStateNormal];
+                                btn.backgroundColor = emptyBg;
+                                btn.layer.borderColor = emptyBd;
+                            }
+                        } else {
+                            [self rebuildOpenDeckView];
+                        }
                     });
                 } else if (mtype == MSG_CONFIRM_SHUTDOWN) {
                     dispatch_async(dispatch_get_main_queue(), ^{
