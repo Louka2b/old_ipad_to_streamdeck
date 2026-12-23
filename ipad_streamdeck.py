@@ -699,9 +699,9 @@ def _widget_worker_loop():
             disk_pct, disk_free = _read_disk_detail()
             net_lbl, net_pct = _read_net_speed()
             ram_pct, ram_gb = _read_ram_detail()
-            cpu_info = f"{cpu_t} • {cpu_spd}" if cpu_spd else cpu_t
-            gpu_info = f"{gpu_t} • {gpu_p} • {gpu_clk}" if gpu_clk else f"{gpu_t} • {gpu_p}"
-            disk_info = f"{disk_free} • {nvme_t}" if nvme_t else disk_free
+            cpu_info = f"{cpu_t}\n{cpu_spd}" if cpu_spd else cpu_t
+            gpu_info = f"{gpu_t}\n{gpu_p}\n{gpu_clk}" if gpu_clk else f"{gpu_t}\n{gpu_p}"
+            disk_info = f"{disk_free}\n{nvme_t}" if nvme_t else disk_free
             _widget_cache["values"] = {
                 "clock": time.strftime("%H:%M"),
                 "date": time.strftime("%d/%m"),
