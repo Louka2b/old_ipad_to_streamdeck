@@ -153,7 +153,7 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
   .card-head h2 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
   .auto-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
   .auto-item {
-    display: flex; align-items: center; gap: 6px;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
     background: rgba(255, 255, 255, 0.04); border: 0.5px solid var(--line);
     border-radius: 12px; padding: 7px 8px;
   }
@@ -718,7 +718,14 @@ function renderAutoList(key, elemId) {
     }
     let valHtml = '';
     if (act.action === 'color') {
+      const bv = Math.max(1, Math.min(100, parseInt(act.brightness != null ? act.brightness : 100, 10)));
       valHtml = `<input type="color" value="${act.value || '#64D2FF'}" onchange="setActVal('${key}',${idx},this.value)">`;
+      if (dev && (dev.brand === 'govee' || dev.has_brightness)) {
+        valHtml += `<div class="row" style="gap:5px;"><span style="font-size:11.5px;color:var(--sub)">☀</span><input type="range" min="1" max="100" value="${bv}" style="width:74px;accent-color:#64D2FF" oninput="this.nextElementSibling.textContent=this.value+'%'" onchange="setActBright('${key}',${idx},parseInt(this.value,10))"><span style="font-size:11.5px;color:var(--sub);min-width:32px;text-align:right">${bv}%</span></div>`;
+      }
+    } else if (act.action === 'on' && dev && (dev.brand === 'govee' || dev.has_brightness)) {
+      const bv = Math.max(1, Math.min(100, parseInt(act.brightness != null ? act.brightness : 100, 10)));
+      valHtml = `<div class="row" style="gap:5px;"><span style="font-size:11.5px;color:var(--sub)">☀</span><input type="range" min="1" max="100" value="${bv}" style="width:74px;accent-color:#64D2FF" oninput="this.nextElementSibling.textContent=this.value+'%'" onchange="setActBright('${key}',${idx},parseInt(this.value,10))"><span style="font-size:11.5px;color:var(--sub);min-width:32px;text-align:right">${bv}%</span></div>`;
     } else if (act.action === 'brightness') {
       const bv = Math.max(1, Math.min(100, parseInt(act.value || 100, 10)));
       valHtml = `<div class="row" style="gap:6px;min-width:125px;"><input type="range" min="1" max="100" value="${bv}" style="width:82px;accent-color:#64D2FF" oninput="this.nextElementSibling.textContent=this.value+'%'" onchange="setActVal('${key}',${idx},parseInt(this.value,10))"><span style="font-size:12px;color:var(--sub);min-width:34px;text-align:right">${bv}%</span></div>`;
@@ -763,6 +770,7 @@ function setActType(key, idx, val) {
   saveAutomations();
 }
 function setActVal(key, idx, val) { STATE.automations[key].actions[idx].value = val; saveAutomations(); }
+function setActBright(key, idx, val) { STATE.automations[key].actions[idx].brightness = val; saveAutomations(); }
 
 async function saveAutomations() {
   STATE.automations.on_boot.enabled = document.getElementById('bootEnabled').checked;

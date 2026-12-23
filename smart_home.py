@@ -952,8 +952,14 @@ def run_automation(trigger_name, force=False):
         for idx, act in enumerate(dev_acts):
             if idx > 0:
                 time.sleep(0.12)
-            ok, msg = control_device(act.get("device_id", ""), act.get("action", "on"), act.get("value"))
-            out.append({"device_id": act.get("device_id", ""), "action": act.get("action", ""), "ok": ok, "message": msg})
+            did = act.get("device_id", "")
+            aname = act.get("action", "on")
+            ok, msg = control_device(did, aname, act.get("value"))
+            out.append({"device_id": did, "action": aname, "ok": ok, "message": msg})
+            if aname in ("on", "color") and act.get("brightness") is not None:
+                time.sleep(0.12)
+                bok, bmsg = control_device(did, "brightness", act.get("brightness"))
+                out.append({"device_id": did, "action": "brightness", "ok": bok, "message": bmsg})
         return out
 
     with ThreadPoolExecutor(max_workers=min(6, max(1, len(by_dev)))) as ex:
