@@ -274,6 +274,72 @@ Write-Output ("{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}" -f [math]::Min(100,[math
         pass
 
 
+def _poll_lhm_http():
+    """Read temps/power/clock from LibreHardwareMonitor remote web server (http://127.0.0.1:8085/data.json)."""
+    import json as _json
+    import re as _re
+    import urllib.request as _ur
+    try:
+        data = _json.loads(_ur.urlopen("http://127.0.0.1:8085/data.json", timeout=1.5).read().decode("utf-8", "replace"))
+    except Exception:
+        return False
+    found = {}
+
+    def walk(node, path):
+        name = node.get("Text", "")
+        p2 = path + [name]
+        val = node.get("Value", "")
+        if val and val[0].isdigit() and not node.get("Children"):
+            m = _re.search(r"[\d.,]+", val)
+            if m:
+                try:
+                    v = float(m.group(0).replace(",", "."))
+                except ValueError:
+                    v = None
+                if v is not None:
+                    unit = val.strip().split(" ")[-1]
+                    hw = " ".join(p2).lower()
+                    if "°c" in val.lower() or unit.endswith("C"):
+                        if _re.search(r"cpu package|core \(tctl|tdie|core max", name, _re.I) and "cpu" not in found:
+                            found["cpu"] = v
+                        elif "gpu core" in name.lower() and "gt" not in found:
+                            found["gt"] = v
+                        elif "nvme" in hw and "nt" not in found and ("temperature" in hw):
+                            found["nt"] = v
+                        elif "cpu" not in found and _re.search(r"cpu|ryzen|intel", hw) and "temperature" in hw:
+                            found["cpu"] = v
+        for ch in node.get("Children", []) or []:
+            walk(ch, p2)
+
+    walk(data, [])
+    if not found:
+        return False
+    with _gpu_lock:
+        if "cpu" in found:
+            _gpu_cache["cpu_temp"] = f"{int(round(found['cpu']))}°C"
+        if "gt" in found:
+            _gpu_cache["temp"] = f"{int(round(found['gt']))}°C"
+        if "nt" in found:
+            _gpu_cache["nvme_temp"] = f"{int(round(found['nt']))}°C"
+    return True
+
+
+def _poll_acpi_cpu_temp():
+    """Last-resort CPU temp via ACPI thermal zone (needs admin, not on all PCs)."""
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Select -First 1).CurrentTemperature"],
+            stderr=subprocess.DEVNULL, timeout=3.0,
+            creationflags=0x08000000 if IS_WINDOWS else 0,
+        ).decode().strip()
+        if out:
+            with _gpu_lock:
+                _gpu_cache["cpu_temp"] = f"{int(float(out) / 10.0 - 273.15)}°C"
+    except Exception:
+        pass
+
+
 _gpu_poller_started = False
 
 
@@ -286,11 +352,15 @@ def _ensure_gpu_poller():
     def _loop():
         while True:
             try:
-                if not _poll_nvidia_smi():
+                nv = _poll_nvidia_smi()
+                if not nv:
                     _poll_windows_pdh_and_lhm()
-                else:
-                    # Still try to grab CPU/NVMe temp from LHM if running, every 4s
-                    pass
+                # CPU/NVMe temps: LHM web server first, then WMI (inside PDH poll), then ACPI
+                if not _poll_lhm_http():
+                    if nv:
+                        _poll_windows_pdh_and_lhm()
+                    if _gpu_cache["cpu_temp"].startswith("--"):
+                        _poll_acpi_cpu_temp()
             except Exception:
                 pass
             time.sleep(2.5)

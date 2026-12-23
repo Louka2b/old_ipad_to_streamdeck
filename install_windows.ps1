@@ -139,7 +139,20 @@ if ($lhm) {
     $t = New-ScheduledTaskTrigger -AtLogOn
     $pr = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest
     Register-ScheduledTask -TaskName "LibreHardwareMonitor" -Action $a -Trigger $t -Principal $pr -Force | Out-Null
-    Start-Process $lhm.FullName
+    # Active serveur web (port 8085), demarrage minimise, lancement avec Windows
+    $cfg = Join-Path $lhm.DirectoryName "LibreHardwareMonitor.config"
+    @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration><appSettings>
+<add key="runWebServerMenuItem" value="true" />
+<add key="listenerPort" value="8085" />
+<add key="startMinMenuItem" value="true" />
+<add key="minTrayMenuItem" value="true" />
+<add key="minCloseMenuItem" value="true" />
+</appSettings></configuration>
+'@ | Set-Content -Path $cfg -Encoding UTF8
+    Get-Process LibreHardwareMonitor -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Process $lhm.FullName -Verb RunAs
     Write-Host "    -> LibreHardwareMonitor en autostart (admin)" -ForegroundColor Green
 }
 # iPad en veille quand le PC s'eteint / redemarre (evenement 1074)
