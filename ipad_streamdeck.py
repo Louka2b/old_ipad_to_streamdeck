@@ -2453,17 +2453,18 @@ def _ipad_audio_streamer_loop():
                             "--format=s16le",
                             "--rate=44100",
                             "--channels=2",
-                            "--latency-msec=30",
+                            "--latency-msec=15",
+                            "--process-time-msec=10",
                         ],
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,
                     )
                     print("[Audio-iPad] Streaming audio PC -> iPad 1 demarre !", flush=True)
-                # Non-blocking select + strict 4096-byte (4-byte stereo frame) alignment!
+                # Non-blocking select + strict 2048-byte (11.6ms stereo frame) alignment for ultra-low latency!
                 rlist, _, _ = select.select([proc.stdout], [], [], 0.25)
                 if not rlist:
                     continue
-                chunk = os.read(proc.stdout.fileno(), 4096)
+                chunk = os.read(proc.stdout.fileno(), 2048)
                 if not chunk:
                     proc.terminate()
                     proc = None
@@ -2471,9 +2472,9 @@ def _ipad_audio_streamer_loop():
                     time.sleep(0.2)
                     continue
                 pending += chunk
-                while len(pending) >= 4096:
-                    frame = pending[:4096]
-                    pending = pending[4096:]
+                while len(pending) >= 2048:
+                    frame = pending[:2048]
+                    pending = pending[2048:]
                     if USB_BRIDGE is not None and USB_BRIDGE.connected:
                         USB_BRIDGE.push_audio_pcm(frame)
             else:
