@@ -222,8 +222,12 @@ try {
 try {
   $m = (Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage').CounterSamples
   foreach ($s in $m) { if ($s.CookedValue -gt $vused) { $vused = [double]$s.CookedValue } }
-  $ad = Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1
-  if ($ad -and $ad.AdapterRAM -gt 0) { $vtot = [double]$ad.AdapterRAM }
+  # AdapterRAM est plafonne a 4 Go (32 bits) -> lire la vraie VRAM (qwMemorySize) dans le registre
+  foreach ($k in Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue) {
+    $q = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
+    if ($q) { if ($q -is [byte[]]) { $q = [BitConverter]::ToUInt64($q,0) }; if ([double]$q -gt $vtot) { $vtot = [double]$q } }
+  }
+  if ($vtot -le 0) { $ad = Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1; if ($ad -and $ad.AdapterRAM -gt 0) { $vtot = [double]$ad.AdapterRAM } }
 } catch {}
 foreach ($ns in @('root\LibreHardwareMonitor', 'root\OpenHardwareMonitor')) {
   try {
