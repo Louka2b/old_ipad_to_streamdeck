@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 from web_ipad import IPAD_HTML
 from web_studio import STUDIO_HTML
 from usb_bridge import USBDeckBridge
-from mixer_discord import DiscordVoiceClient, CiderNowPlaying, read_mixer_apps, set_app_volume, get_cached_app_icons
+from mixer_discord import DiscordVoiceClient, DiscordSoundboardMuter, CiderNowPlaying, read_mixer_apps, set_app_volume, get_cached_app_icons
 
 try:
     from PIL import Image
@@ -242,6 +242,7 @@ _prev_cpu = None
 _prev_gpu_eng = None
 _prev_net = None
 DISCORD_VOICE = DiscordVoiceClient()
+SOUNDBOARD_MUTER = DiscordSoundboardMuter()
 CIDER_NP = CiderNowPlaying()
 
 
@@ -1096,6 +1097,15 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 ok, msg = install_opendeck_plugin()
                 self._send_json({"ok": ok, "message": msg})
 
+            elif path == "/api/discord/soundboard_mute":
+                st = SOUNDBOARD_MUTER.toggle()
+                dv = dict(_widget_cache.get("discordVoice") or {"channel": DISCORD_VOICE.channel_name, "users": list(DISCORD_VOICE.users)})
+                dv["soundboardMuted"] = st
+                _widget_cache["discordVoice"] = dv
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                self._send_json({"ok": True, "soundboardMuted": st})
+
             else:
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
@@ -1154,7 +1164,11 @@ def _init_usb_bridge():
             "widgets": get_widgets(),
             "audioSinks": list(_widget_cache.get("sinks") or []),
             "mixerApps": list(_widget_cache.get("mixerApps") or []),
-            "discordVoice": dict(_widget_cache.get("discordVoice") or {"channel": "", "users": []}),
+            "discordVoice": {
+                "channel": (_widget_cache.get("discordVoice") or {}).get("channel", ""),
+                "users": list((_widget_cache.get("discordVoice") or {}).get("users") or []),
+                "soundboardMuted": SOUNDBOARD_MUTER.muted,
+            },
             "nowPlaying": dict(_widget_cache.get("nowPlaying") or {"title": "", "artist": "", "album": ""}),
             "toggleStates": dict(_toggle_states),
             "opendeckConnected": OPENDECK.is_connected(),
@@ -1234,8 +1248,20 @@ def _init_usb_bridge():
             _widget_cache["mixerApps"] = read_mixer_apps()
 
     def _on_discord_vol(uid, vol_pct, toggle_mute):
+        if uid == "__soundboard__":
+            SOUNDBOARD_MUTER.toggle()
+            _widget_cache["discordVoice"] = {
+                "channel": DISCORD_VOICE.channel_name,
+                "users": list(DISCORD_VOICE.users),
+                "soundboardMuted": SOUNDBOARD_MUTER.muted,
+            }
+            return
         DISCORD_VOICE.set_user_voice(uid, volume=None if toggle_mute else vol_pct, toggle_mute=toggle_mute)
-        _widget_cache["discordVoice"] = {"channel": DISCORD_VOICE.channel_name, "users": list(DISCORD_VOICE.users)}
+        _widget_cache["discordVoice"] = {
+            "channel": DISCORD_VOICE.channel_name,
+            "users": list(DISCORD_VOICE.users),
+            "soundboardMuted": SOUNDBOARD_MUTER.muted,
+        }
 
     def _on_media_cmd(cmd_id):
         mapping = {1: "previous", 2: "playpause", 3: "next"}

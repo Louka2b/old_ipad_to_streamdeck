@@ -230,6 +230,7 @@ static float parseWidgetPercent(NSString *val) {
     UIScrollView *_appsScroll;
     UIScrollView *_discordScroll;
     UILabel *_discordHeaderLbl;
+    UIButton *_sbMuteBtn;
     UIView *_bottomBar;
     UIView *_pillTrack;
     UIView *_pillThumb;
@@ -794,7 +795,7 @@ static float parseWidgetPercent(NSString *val) {
     lTitle.opaque = YES;
     lTitle.font = [UIFont boldSystemFontOfSize:15.0f];
     lTitle.textColor = [UIColor whiteColor];
-    lTitle.text = @"Applications & Micro";
+    lTitle.text = @"Applications";
     [leftBox addSubview:lTitle];
     [lTitle release];
 
@@ -814,7 +815,7 @@ static float parseWidgetPercent(NSString *val) {
     [_mixerView addSubview:rightBox];
     [rightBox release];
 
-    _discordHeaderLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, colW - 32, 26)];
+    _discordHeaderLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, colW - 156, 26)];
     _discordHeaderLbl.backgroundColor = panelBg;
     _discordHeaderLbl.opaque = YES;
     _discordHeaderLbl.font = [UIFont boldSystemFontOfSize:15.0f];
@@ -822,6 +823,16 @@ static float parseWidgetPercent(NSString *val) {
     _discordHeaderLbl.text = @"Vocal Discord";
     [rightBox addSubview:_discordHeaderLbl];
     [_discordHeaderLbl release];
+
+    _sbMuteBtn = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
+    _sbMuteBtn.frame = CGRectMake(colW - 134, 10, 120, 28);
+    _sbMuteBtn.backgroundColor = [UIColor colorWithRed:0.20f green:0.22f blue:0.32f alpha:1.0f];
+    _sbMuteBtn.layer.cornerRadius = 8.0f;
+    _sbMuteBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+    [_sbMuteBtn setTitle:@"Soundboard ON" forState:UIControlStateNormal];
+    [_sbMuteBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_sbMuteBtn addTarget:self action:@selector(onSoundboardMuteTap) forControlEvents:UIControlEventTouchDown];
+    [rightBox addSubview:_sbMuteBtn];
 
     _discordScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 46, colW - 24, colH - 58)];
     _discordScroll.backgroundColor = panelBg;
@@ -928,6 +939,12 @@ static float parseWidgetPercent(NSString *val) {
         _discordHeaderLbl.text = @"Vocal Discord";
     }
 
+    BOOL sbMuted = [[_discordVoice objectForKey:@"soundboardMuted"] boolValue];
+    _sbMuteBtn.backgroundColor = sbMuted
+        ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
+        : [UIColor colorWithRed:0.20f green:0.22f blue:0.32f alpha:1.0f];
+    [_sbMuteBtn setTitle:(sbMuted ? @"SB MUTE" : @"Soundboard ON") forState:UIControlStateNormal];
+
     if (![users isKindOfClass:[NSArray class]] || [users count] == 0) {
         UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(10, 40, w - 20, 60)];
         empty.backgroundColor = _discordScroll.backgroundColor;
@@ -1009,6 +1026,16 @@ static float parseWidgetPercent(NSString *val) {
         y += rowH + 10.0f;
     }
     _discordScroll.contentSize = CGSizeMake(w, MAX(y, _discordScroll.bounds.size.height));
+}
+
+- (void)onSoundboardMuteTap {
+    const char *tag = "__soundboard__";
+    size_t slen = strlen(tag);
+    uint8_t buf[32];
+    buf[0] = 0;
+    buf[1] = 1;
+    memcpy(buf + 2, tag, slen);
+    [self sendFrameType:MSG_DISCORD_VOL payload:buf length:(uint32_t)(2 + slen)];
 }
 
 - (void)onMixerSliderDown { _isDraggingMixerSlider = YES; }

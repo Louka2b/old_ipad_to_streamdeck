@@ -142,6 +142,85 @@ def get_cached_app_icons():
     return {k: v for k, v in _app_icon_cache.items() if v}
 
 
+class DiscordSoundboardMuter:
+    """Mutes Discord's Electron/Chromium audio streams (Soundboard & SFX) while keeping WEBRTC VoiceEngine untouched."""
+    def __init__(self):
+        self.muted = False
+        self._lock = threading.Lock()
+        self._started = False
+
+    def _ensure_watcher(self):
+        if self._started or not shutil.which("pactl"):
+            return
+        self._started = True
+        threading.Thread(target=self._watch_loop, daemon=True).start()
+
+    def _apply_now(self, mute_state):
+        if not shutil.which("pactl"):
+            return
+        try:
+            out = subprocess.check_output(
+                ["pactl", "list", "sink-inputs"], stderr=subprocess.DEVNULL, timeout=1.0
+            ).decode("utf-8", "replace")
+            cur_id = None
+            cur_app = ""
+            cur_bin = ""
+            targets = []
+
+            def _check():
+                if cur_id is None:
+                    return
+                # Discord Soundboard / Electron audio uses binary "Discord" (or discord)
+                # while voice chat uses application.name == "WEBRTC VoiceEngine"
+                is_discord = ("discord" in cur_bin.lower()) or ("discord" in cur_app.lower())
+                is_voice = ("webrtc" in cur_app.lower())
+                if is_discord and not is_voice:
+                    targets.append(cur_id)
+
+            for line in out.splitlines():
+                s = line.strip()
+                if s.startswith("Sink Input #"):
+                    _check()
+                    cur_id = s.split("#", 1)[1].strip()
+                    cur_app = ""
+                    cur_bin = ""
+                elif s.startswith("application.name ="):
+                    cur_app = s.split("=", 1)[1].strip().strip('"')
+                elif s.startswith("application.process.binary ="):
+                    cur_bin = s.split("=", 1)[1].strip().strip('"')
+            _check()
+
+            flag = "1" if mute_state else "0"
+            for sid in targets:
+                subprocess.run(
+                    ["pactl", "set-sink-input-mute", str(sid), flag],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6
+                )
+        except Exception:
+            pass
+
+    def _watch_loop(self):
+        while True:
+            try:
+                p = subprocess.Popen(
+                    ["pactl", "subscribe"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+                )
+                for line in p.stdout:
+                    if self.muted and "sink-input" in line and ("'new'" in line or "'change'" in line):
+                        self._apply_now(True)
+            except Exception:
+                time.sleep(2.0)
+
+    def toggle(self):
+        with self._lock:
+            self.muted = not self.muted
+            st = self.muted
+        self._ensure_watcher()
+        self._apply_now(st)
+        return st
+
+
 def read_mixer_apps():
     apps = []
     if not shutil.which("pactl"):
