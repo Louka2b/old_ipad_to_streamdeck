@@ -39,6 +39,10 @@
   <true/>
   <key>UIPrerenderedIcon</key>
   <true/>
+  <key>UIAppFonts</key>
+  <array>
+    <string>JetBrainsMonoNFM-Regular.ttf</string>
+  </array>
   <key>UISupportedInterfaceOrientations~ipad</key>
   <array>
     <string>UIInterfaceOrientationLandscapeRight</string>

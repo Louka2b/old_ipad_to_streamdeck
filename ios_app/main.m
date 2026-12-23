@@ -973,7 +973,8 @@ static float parseWidgetPercent(NSString *val) {
     _termOutput.backgroundColor = termBg;
     _termOutput.opaque = YES;
     _termOutput.editable = NO;
-    _termOutput.font = [UIFont fontWithName:@"Courier" size:15.0f] ?: [UIFont systemFontOfSize:15.0f];
+    _termOutput.font = [UIFont fontWithName:@"JetBrainsMonoNFM-Regular" size:14.0f]
+        ?: [UIFont fontWithName:@"Courier" size:14.0f];
     _termOutput.textColor = [UIColor colorWithRed:0.89f green:0.93f blue:0.97f alpha:1.0f];
     _termOutput.text = @"";
     [_termOverlay addSubview:_termOutput];
@@ -1038,7 +1039,8 @@ static float parseWidgetPercent(NSString *val) {
     _termField = [[UITextField alloc] initWithFrame:CGRectMake(38, 44, w - 162, 38)];
     _termField.backgroundColor = termBg;
     _termField.textColor = [UIColor whiteColor];
-    _termField.font = [UIFont fontWithName:@"Courier" size:16.0f] ?: [UIFont systemFontOfSize:16.0f];
+    _termField.font = [UIFont fontWithName:@"JetBrainsMonoNFM-Regular" size:15.0f]
+        ?: [UIFont fontWithName:@"Courier" size:15.0f];
     _termField.borderStyle = UITextBorderStyleNone;
     _termField.layer.cornerRadius = 9.0f;
     _termField.layer.borderWidth = 1.5f;
@@ -1107,6 +1109,8 @@ static float parseWidgetPercent(NSString *val) {
 - (void)onTermClear {
     [_termBuffer setString:@""];
     _termOutput.text = @"";
+    uint8_t ff = 0x0C;
+    [self sendFrameType:MSG_TERM_IN payload:&ff length:1];
 }
 
 - (void)onTermCtrlC {
@@ -1140,9 +1144,14 @@ static float parseWidgetPercent(NSString *val) {
 - (void)appendTerminalText:(NSString *)chunk {
     if (!chunk || [chunk length] == 0) return;
     [self buildTerminalOverlayIfNeeded];
-    [_termBuffer appendString:chunk];
-    if ([_termBuffer length] > 16384) {
-        [_termBuffer deleteCharactersInRange:NSMakeRange(0, [_termBuffer length] - 12288)];
+    if ([chunk hasPrefix:@"\f"]) {
+        // Full 2D VT100 screen frame (animations like sl, clear, fastfetch!)
+        [_termBuffer setString:[chunk substringFromIndex:1]];
+    } else {
+        [_termBuffer appendString:chunk];
+        if ([_termBuffer length] > 16384) {
+            [_termBuffer deleteCharactersInRange:NSMakeRange(0, [_termBuffer length] - 12288)];
+        }
     }
     _termOutput.text = _termBuffer;
     if ([_termBuffer length] > 0) {

@@ -8,16 +8,20 @@ iPad 1 (iOS 5.1.1) Ultra-Customizable Stream Deck Server + Native OpenDeck Bridg
 """
 
 import base64
+import fcntl
 import io
 import json
 import mimetypes
 import os
 import pty
 import re
+import select
 import shutil
 import socket
+import struct
 import subprocess
 import sys
+import termios
 import threading
 import time
 import urllib.request
@@ -1393,14 +1397,137 @@ def _init_usb_bridge():
             subprocess.run(["systemctl", "poweroff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=_run, daemon=True).start()
 
-    # Interactive PC bash PTY for the iPad's built-in terminal overlay
-    _ansi_re = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][AB012]|\r")
-
+    # Interactive PC bash PTY with real 28x96 VT100 virtual screen buffer (handles sl, fastfetch, clear, ls!)
     class _PCTerminal:
+        ROWS = 28
+        COLS = 96
+
         def __init__(self):
             self.lock = threading.Lock()
             self.master_fd = None
             self.proc = None
+            self.grid = [[" "] * self.COLS for _ in range(self.ROWS)]
+            self.scrollback = []
+            self.r = 0
+            self.c = 0
+            self._esc_state = 0  # 0=normal, 1=ESC, 2=CSI, 3=OSC
+            self._esc_buf = ""
+            self._dirty = False
+
+        def _scroll_up(self):
+            top = "".join(self.grid.pop(0)).rstrip()
+            self.scrollback.append(top)
+            if len(self.scrollback) > 120:
+                self.scrollback = self.scrollback[-120:]
+            self.grid.append([" "] * self.COLS)
+
+        def _put_char(self, ch):
+            if ch == "\r":
+                self.c = 0
+            elif ch == "\n":
+                self.r += 1
+                if self.r >= self.ROWS:
+                    self.r = self.ROWS - 1
+                    self._scroll_up()
+            elif ch == "\b":
+                if self.c > 0:
+                    self.c -= 1
+            elif ch == "\t":
+                self.c = min(self.COLS - 1, ((self.c // 8) + 1) * 8)
+            elif ord(ch) >= 32:
+                if self.c >= self.COLS:
+                    self.c = 0
+                    self.r += 1
+                    if self.r >= self.ROWS:
+                        self.r = self.ROWS - 1
+                        self._scroll_up()
+                self.grid[self.r][self.c] = ch
+                self.c += 1
+
+        def _handle_csi(self, seq, cmd):
+            parts = [int(p) if p.isdigit() else 0 for p in seq.lstrip("?>").split(";")] if seq else []
+            if cmd in ("H", "f"):
+                row = (parts[0] if len(parts) >= 1 and parts[0] > 0 else 1) - 1
+                col = (parts[1] if len(parts) >= 2 and parts[1] > 0 else 1) - 1
+                self.r = max(0, min(self.ROWS - 1, row))
+                self.c = max(0, min(self.COLS - 1, col))
+            elif cmd == "J":
+                mode = parts[0] if parts else 0
+                if mode in (2, 3):
+                    self.grid = [[" "] * self.COLS for _ in range(self.ROWS)]
+                    if mode == 3:
+                        self.scrollback.clear()
+                    self.r = 0
+                    self.c = 0
+                elif mode == 0:
+                    for x in range(self.c, self.COLS):
+                        self.grid[self.r][x] = " "
+                    for y in range(self.r + 1, self.ROWS):
+                        self.grid[y] = [" "] * self.COLS
+            elif cmd == "K":
+                mode = parts[0] if parts else 0
+                if mode == 0:
+                    for x in range(self.c, self.COLS):
+                        self.grid[self.r][x] = " "
+                elif mode == 1:
+                    for x in range(0, self.c + 1):
+                        self.grid[self.r][x] = " "
+                elif mode == 2:
+                    self.grid[self.r] = [" "] * self.COLS
+            elif cmd == "A":
+                n = parts[0] if (parts and parts[0] > 0) else 1
+                self.r = max(0, self.r - n)
+            elif cmd == "B":
+                n = parts[0] if (parts and parts[0] > 0) else 1
+                self.r = min(self.ROWS - 1, self.r + n)
+            elif cmd == "C":
+                n = parts[0] if (parts and parts[0] > 0) else 1
+                self.c = min(self.COLS - 1, self.c + n)
+            elif cmd == "D":
+                n = parts[0] if (parts and parts[0] > 0) else 1
+                self.c = max(0, self.c - n)
+
+        def _feed(self, text):
+            for ch in text:
+                if self._esc_state == 0:
+                    if ch == "\x1b":
+                        self._esc_state = 1
+                        self._esc_buf = ""
+                    elif ch == "\x07":
+                        pass
+                    else:
+                        self._put_char(ch)
+                elif self._esc_state == 1:
+                    if ch == "[":
+                        self._esc_state = 2
+                        self._esc_buf = ""
+                    elif ch == "]":
+                        self._esc_state = 3
+                        self._esc_buf = ""
+                    elif ch in ("(", ")"):
+                        self._esc_state = 4
+                    else:
+                        self._esc_state = 0
+                elif self._esc_state == 2:
+                    if "@" <= ch <= "~":
+                        self._handle_csi(self._esc_buf, ch)
+                        self._esc_state = 0
+                    else:
+                        self._esc_buf += ch
+                elif self._esc_state == 3:
+                    if ch == "\x07" or ch == "\\":
+                        self._esc_state = 0
+                elif self._esc_state == 4:
+                    self._esc_state = 0
+            self._dirty = True
+
+        def _render_screen(self):
+            lines = ["".join(row).rstrip() for row in self.grid]
+            # Trim trailing empty lines at the bottom of the screen
+            while len(lines) > 1 and lines[-1] == "":
+                lines.pop()
+            all_lines = self.scrollback[-40:] + lines
+            return "\x0c" + "\n".join(all_lines)
 
         def _ensure_started(self):
             if self.proc is not None and self.proc.poll() is None and self.master_fd is not None:
@@ -1412,10 +1539,16 @@ def _init_usb_bridge():
                     pass
                 self.master_fd = None
             master, slave = pty.openpty()
+            try:
+                fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", self.ROWS, self.COLS, 0, 0))
+            except Exception:
+                pass
             env = os.environ.copy()
-            env["TERM"] = "dumb"
+            env["TERM"] = "vt100"
             env["PS1"] = r"[\w] $ "
             env["PROMPT_COMMAND"] = ""
+            env["COLUMNS"] = str(self.COLS)
+            env["LINES"] = str(self.ROWS)
             self.proc = subprocess.Popen(
                 ["/bin/bash", "--norc", "--noprofile", "-i"],
                 stdin=slave, stdout=slave, stderr=slave,
@@ -1429,15 +1562,21 @@ def _init_usb_bridge():
             threading.Thread(target=self._read_loop, args=(master,), daemon=True).start()
 
         def _read_loop(self, fd):
+            last_push = 0.0
             while True:
                 try:
-                    chunk = os.read(fd, 4096)
-                    if not chunk:
-                        break
-                    txt = chunk.decode("utf-8", "replace")
-                    txt = _ansi_re.sub("", txt)
-                    if txt and USB_BRIDGE is not None:
-                        USB_BRIDGE.push_term_out(txt.encode("utf-8"))
+                    rlist, _, _ = select.select([fd], [], [], 0.04)
+                    if rlist:
+                        chunk = os.read(fd, 8192)
+                        if not chunk:
+                            break
+                        self._feed(chunk.decode("utf-8", "replace"))
+                    now = time.monotonic()
+                    if self._dirty and (now - last_push >= 0.04 or not rlist):
+                        self._dirty = False
+                        last_push = now
+                        if USB_BRIDGE is not None:
+                            USB_BRIDGE.push_term_out(self._render_screen().encode("utf-8"))
                 except OSError:
                     break
 
@@ -1446,7 +1585,16 @@ def _init_usb_bridge():
                 self._ensure_started()
                 try:
                     if data_bytes == b"\x00":
-                        # Open-ping: just ensure bash prompt is ready
+                        # Open-ping: immediately push current screen snapshot
+                        if USB_BRIDGE is not None:
+                            USB_BRIDGE.push_term_out(self._render_screen().encode("utf-8"))
+                        return
+                    if data_bytes == b"\x0c":
+                        self.scrollback.clear()
+                        self.grid = [[" "] * self.COLS for _ in range(self.ROWS)]
+                        self.r = 0
+                        self.c = 0
+                        os.write(self.master_fd, b"\n")
                         return
                     os.write(self.master_fd, data_bytes)
                 except OSError:
