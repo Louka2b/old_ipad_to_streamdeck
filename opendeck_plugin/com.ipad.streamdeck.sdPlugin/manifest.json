@@ -15,9 +15,8 @@
       "States": [
         {
           "Image": "icons/terminal",
-          "Title": "Terminal",
-          "TitleAlignment": "bottom",
-          "FontSize": "11"
+          "Title": "",
+          "ShowTitle": false
         }
       ]
     },
@@ -30,9 +29,8 @@
       "States": [
         {
           "Image": "icons/clipboard",
-          "Title": "Clipboard",
-          "TitleAlignment": "bottom",
-          "FontSize": "11"
+          "Title": "",
+          "ShowTitle": false
         }
       ]
     },
@@ -45,9 +43,8 @@
       "States": [
         {
           "Image": "icons/ciderqueue",
-          "Title": "Suivants",
-          "TitleAlignment": "bottom",
-          "FontSize": "11"
+          "Title": "",
+          "ShowTitle": false
         }
       ]
     },
@@ -60,9 +57,8 @@
       "States": [
         {
           "Image": "icons/power",
-          "Title": "Power",
-          "TitleAlignment": "bottom",
-          "FontSize": "11"
+          "Title": "",
+          "ShowTitle": false
         }
       ]
     }
