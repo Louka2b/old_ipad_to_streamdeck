@@ -819,7 +819,7 @@ static float parseWidgetPercent(NSString *val) {
     _statusLabel.textAlignment = NSTextAlignmentLeft;
     _statusLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     _statusLabel.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
-    _statusLabel.text = @"Attente USB...";
+    _statusLabel.text = @"Waiting for PC...";
     [_topHeader addSubview:_statusLabel];
     [_statusLabel release];
 
@@ -934,7 +934,7 @@ static float parseWidgetPercent(NSString *val) {
     _clockBtn.layer.borderWidth = 1.0f;
     _clockBtn.layer.borderColor = [UIColor colorWithRed:0.22f green:0.26f blue:0.34f alpha:1.0f].CGColor;
     _clockBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [_clockBtn setTitle:@"Horloge" forState:UIControlStateNormal];
+    [_clockBtn setTitle:@"Clock" forState:UIControlStateNormal];
     [_clockBtn setTitleColor:[UIColor colorWithRed:0.86f green:0.90f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
     [_clockBtn addTarget:self action:@selector(onOpenClockOverlay) forControlEvents:UIControlEventTouchDown];
     [_bottomBar addSubview:_clockBtn];
@@ -955,7 +955,7 @@ static float parseWidgetPercent(NSString *val) {
     _barMuteBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.21f blue:0.28f alpha:1.0f];
     _barMuteBtn.layer.cornerRadius = 14.0f;
     _barMuteBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
-    [_barMuteBtn setTitle:@"SON" forState:UIControlStateNormal];
+    [_barMuteBtn setTitle:@"SOUND" forState:UIControlStateNormal];
     [_barMuteBtn addTarget:self action:@selector(onBarMuteTap) forControlEvents:UIControlEventTouchDown];
     [volBox addSubview:_barMuteBtn];
 
@@ -989,7 +989,7 @@ static float parseWidgetPercent(NSString *val) {
     _screenBtn.layer.borderWidth = 1.0f;
     _screenBtn.layer.borderColor = [UIColor colorWithRed:0.22f green:0.26f blue:0.34f alpha:1.0f].CGColor;
     _screenBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [_screenBtn setTitle:@"Controle" forState:UIControlStateNormal];
+    [_screenBtn setTitle:@"Controls" forState:UIControlStateNormal];
     [_screenBtn setTitleColor:[UIColor colorWithRed:0.86f green:0.90f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
     [_screenBtn addTarget:self action:@selector(onToggleScreenDash:) forControlEvents:UIControlEventTouchDown];
     [_bottomBar addSubview:_screenBtn];
@@ -1084,7 +1084,7 @@ static float parseWidgetPercent(NSString *val) {
     _npArtistLabel.opaque = YES;
     _npArtistLabel.font = [UIFont systemFontOfSize:17.0f];
     _npArtistLabel.textColor = [UIColor colorWithRed:0.62f green:0.67f blue:0.76f alpha:1.0f];
-    _npArtistLabel.text = @"En pause";
+    _npArtistLabel.text = @"Paused";
     [npCard addSubview:_npArtistLabel];
     [_npArtistLabel release];
 
@@ -1120,7 +1120,7 @@ static float parseWidgetPercent(NSString *val) {
     hintLbl.textAlignment = NSTextAlignmentCenter;
     hintLbl.font = [UIFont systemFontOfSize:12.0f];
     hintLbl.textColor = [UIColor colorWithRed:0.32f green:0.35f blue:0.42f alpha:1.0f];
-    hintLbl.text = @"Touche l'ecran pour revenir au StreamDeck";
+    hintLbl.text = @"Tap screen to return to StreamDeck";
     [_clockOverlay addSubview:hintLbl];
     [hintLbl release];
 
@@ -1201,7 +1201,7 @@ static float parseWidgetPercent(NSString *val) {
     title.textAlignment = NSTextAlignmentCenter;
     title.font = [UIFont boldSystemFontOfSize:24.0f];
     title.textColor = [UIColor whiteColor];
-    title.text = @"Alimentation du PC";
+    title.text = @"PC Power";
     [card addSubview:title];
     [title release];
 
@@ -1211,7 +1211,7 @@ static float parseWidgetPercent(NSString *val) {
     sub.textAlignment = NSTextAlignmentCenter;
     sub.font = [UIFont systemFontOfSize:15.0f];
     sub.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
-    sub.text = @"Redemarrer ou eteindre l'ordinateur maintenant ?";
+    sub.text = @"Restart or shut down the computer now?";
     [card addSubview:sub];
     [sub release];
 
@@ -1220,7 +1220,7 @@ static float parseWidgetPercent(NSString *val) {
     cancelBtn.backgroundColor = [UIColor colorWithRed:0.19f green:0.22f blue:0.29f alpha:1.0f];
     cancelBtn.layer.cornerRadius = 12.0f;
     cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
-    [cancelBtn setTitle:@"Annuler" forState:UIControlStateNormal];
+    [cancelBtn setTitle:@"Cancel" forState:UIControlStateNormal];
     [cancelBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [cancelBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:cancelBtn];
@@ -1230,7 +1230,7 @@ static float parseWidgetPercent(NSString *val) {
     rebootBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.47f blue:0.04f alpha:1.0f];
     rebootBtn.layer.cornerRadius = 12.0f;
     rebootBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
-    [rebootBtn setTitle:@"Redemarrer" forState:UIControlStateNormal];
+    [rebootBtn setTitle:@"Restart" forState:UIControlStateNormal];
     [rebootBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [rebootBtn addTarget:self action:@selector(onConfirmReboot) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:rebootBtn];
@@ -1240,7 +1240,7 @@ static float parseWidgetPercent(NSString *val) {
     okBtn.backgroundColor = [UIColor colorWithRed:0.86f green:0.20f blue:0.20f alpha:1.0f];
     okBtn.layer.cornerRadius = 12.0f;
     okBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
-    [okBtn setTitle:@"Eteindre" forState:UIControlStateNormal];
+    [okBtn setTitle:@"Shut Down" forState:UIControlStateNormal];
     [okBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [okBtn addTarget:self action:@selector(onConfirmShutdown) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:okBtn];
@@ -1342,7 +1342,7 @@ static void registerBundledFontsOnce(void) {
     tLbl.opaque = YES;
     tLbl.font = [UIFont fontWithName:@"Courier-Bold" size:16.0f] ?: [UIFont boldSystemFontOfSize:16.0f];
     tLbl.textColor = [UIColor colorWithRed:0.88f green:0.92f blue:0.97f alpha:1.0f];
-    tLbl.text = @"Terminal PC — bash";
+    tLbl.text = @"PC Terminal — bash";
     [hdr addSubview:tLbl];
     [tLbl release];
 
@@ -1375,7 +1375,7 @@ static void registerBundledFontsOnce(void) {
     closeBtn.backgroundColor = [UIColor colorWithRed:0.76f green:0.20f blue:0.22f alpha:1.0f];
     closeBtn.layer.cornerRadius = 8.0f;
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
-    [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
+    [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(onCloseTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
     [hdr addSubview:closeBtn];
@@ -1445,7 +1445,7 @@ static void registerBundledFontsOnce(void) {
     histBtn.layer.borderWidth = 1.0f;
     histBtn.layer.borderColor = sepCol.CGColor;
     histBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
-    [histBtn setTitle:@"^ Precedent" forState:UIControlStateNormal];
+    [histBtn setTitle:@"^ Previous" forState:UIControlStateNormal];
     [histBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.84f blue:0.94f alpha:1.0f] forState:UIControlStateNormal];
     [histBtn addTarget:self action:@selector(onTermHistoryUp) forControlEvents:UIControlEventTouchUpInside];
     [_termInputBar addSubview:histBtn];
@@ -1487,7 +1487,7 @@ static void registerBundledFontsOnce(void) {
     sendBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.48f blue:0.94f alpha:1.0f];
     sendBtn.layer.cornerRadius = 9.0f;
     sendBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
-    [sendBtn setTitle:@"Envoyer" forState:UIControlStateNormal];
+    [sendBtn setTitle:@"Send" forState:UIControlStateNormal];
     [sendBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [sendBtn addTarget:self action:@selector(onTermSendTap) forControlEvents:UIControlEventTouchUpInside];
     [_termInputBar addSubview:sendBtn];
@@ -1677,7 +1677,7 @@ static void registerBundledFontsOnce(void) {
     hdr.opaque = YES;
     hdr.font = [UIFont boldSystemFontOfSize:16.0f];
     hdr.textColor = [UIColor whiteColor];
-    hdr.text = @"Presse-papiers — 5 derniers Ctrl+C";
+    hdr.text = @"Clipboard — Last 5 Ctrl+C";
     [_clipPanel addSubview:hdr];
     [hdr release];
 
@@ -1696,7 +1696,7 @@ static void registerBundledFontsOnce(void) {
     clearBtn.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
     clearBtn.layer.cornerRadius = 8.0f;
     clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [clearBtn setTitle:@"Vider" forState:UIControlStateNormal];
+    [clearBtn setTitle:@"Clear" forState:UIControlStateNormal];
     [clearBtn setTitleColor:[UIColor colorWithRed:0.80f green:0.85f blue:0.95f alpha:1.0f] forState:UIControlStateNormal];
     [clearBtn addTarget:self action:@selector(onClearClipboardHistory) forControlEvents:UIControlEventTouchUpInside];
     [_clipPanel addSubview:clearBtn];
@@ -1706,7 +1706,7 @@ static void registerBundledFontsOnce(void) {
     closeBtn.backgroundColor = [UIColor colorWithRed:0.20f green:0.46f blue:0.88f alpha:1.0f];
     closeBtn.layer.cornerRadius = 8.0f;
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
+    [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
     [_clipPanel addSubview:closeBtn];
@@ -1732,7 +1732,7 @@ static void registerBundledFontsOnce(void) {
         empty.textAlignment = NSTextAlignmentCenter;
         empty.font = [UIFont systemFontOfSize:15.0f];
         empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
-        empty.text = @"Aucun Ctrl+C enregistre.\nCopie du texte sur ton PC pour le retrouver ici.";
+        empty.text = @"No Ctrl+C recorded.\nCopy text on your PC to see it here.";
         [_clipListView addSubview:empty];
         [empty release];
         return;
@@ -1751,8 +1751,8 @@ static void registerBundledFontsOnce(void) {
                              stringByReplacingOccurrencesOfString:@"\n" withString:@"  "];
         BOOL isUrl = ([raw hasPrefix:@"http://"] || [raw hasPrefix:@"https://"]);
         BOOL isCode = (!isUrl && ([raw rangeOfString:@"\n"].location != NSNotFound || [raw rangeOfString:@"/"].location != NSNotFound || [raw rangeOfString:@"="].location != NSNotFound));
-        NSString *tagTxt = isUrl ? @"URL" : (isCode ? @"CODE" : @"TEXTE");
-        NSString *metaTxt = [NSString stringWithFormat:@"#%d  ·  %@  ·  %d car.", (int)(i + 1), tagTxt, (int)[raw length]];
+        NSString *tagTxt = isUrl ? @"URL" : (isCode ? @"CODE" : @"TEXT");
+        NSString *metaTxt = [NSString stringWithFormat:@"#%d  ·  %@  ·  %d chars", (int)(i + 1), tagTxt, (int)[raw length]];
 
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, i * rowH, lw, rowH)];
         row.backgroundColor = (i == 0) ? activeBg : ((i % 2 == 0) ? rowBg : altBg);
@@ -1808,7 +1808,7 @@ static void registerBundledFontsOnce(void) {
         pasteBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.22f blue:0.33f alpha:1.0f];
         pasteBtn.layer.cornerRadius = 8.0f;
         pasteBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
-        [pasteBtn setTitle:@"Coller" forState:UIControlStateNormal];
+        [pasteBtn setTitle:@"Paste" forState:UIControlStateNormal];
         [pasteBtn setTitleColor:[UIColor colorWithRed:0.76f green:0.88f blue:1.0f alpha:1.0f] forState:UIControlStateNormal];
         [pasteBtn addTarget:self action:@selector(onTapClipboardPaste:) forControlEvents:UIControlEventTouchUpInside];
         [row addSubview:pasteBtn];
@@ -1843,19 +1843,19 @@ static void registerBundledFontsOnce(void) {
 - (void)onClearClipboardHistory {
     uint8_t msg[2] = {0xFF, 0};
     [self sendFrameType:MSG_CLIPBOARD_SELECT payload:msg length:2];
-    _clipFeedbackLbl.text = @"Vide !";
+    _clipFeedbackLbl.text = @"Cleared!";
 }
 
 - (void)onTapClipboardItem:(UIButton *)sender {
     uint8_t msg[2] = {(uint8_t)sender.tag, 0};
     [self sendFrameType:MSG_CLIPBOARD_SELECT payload:msg length:2];
-    _clipFeedbackLbl.text = @"Copie !";
+    _clipFeedbackLbl.text = @"Copied!";
 }
 
 - (void)onTapClipboardPaste:(UIButton *)sender {
     uint8_t msg[2] = {(uint8_t)sender.tag, 1};
     [self sendFrameType:MSG_CLIPBOARD_SELECT payload:msg length:2];
-    _clipFeedbackLbl.text = @"Colle !";
+    _clipFeedbackLbl.text = @"Pasted!";
 }
 
 // ---------------------------------------------------------------------------
@@ -1903,7 +1903,7 @@ static void registerBundledFontsOnce(void) {
     _queueTitleLbl.opaque = YES;
     _queueTitleLbl.font = [UIFont boldSystemFontOfSize:16.0f];
     _queueTitleLbl.textColor = [UIColor whiteColor];
-    _queueTitleLbl.text = @"Cider — A suivre";
+    _queueTitleLbl.text = @"Cider — Up Next";
     [_queuePanel addSubview:_queueTitleLbl];
     [_queueTitleLbl release];
 
@@ -1912,7 +1912,7 @@ static void registerBundledFontsOnce(void) {
     refBtn.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
     refBtn.layer.cornerRadius = 8.0f;
     refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [refBtn setTitle:@"Actualiser" forState:UIControlStateNormal];
+    [refBtn setTitle:@"Refresh" forState:UIControlStateNormal];
     [refBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.85f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
     [refBtn addTarget:self action:@selector(onRefreshCiderQueue) forControlEvents:UIControlEventTouchUpInside];
     [_queuePanel addSubview:refBtn];
@@ -1922,7 +1922,7 @@ static void registerBundledFontsOnce(void) {
     closeBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.16f blue:0.26f alpha:1.0f];
     closeBtn.layer.cornerRadius = 8.0f;
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
+    [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
     [_queuePanel addSubview:closeBtn];
@@ -1942,11 +1942,11 @@ static void registerBundledFontsOnce(void) {
     NSInteger total = [[data objectForKey:@"total"] integerValue];
     BOOL online = [[data objectForKey:@"online"] boolValue];
     if (!online) {
-        _queueTitleLbl.text = @"Cider — Hors ligne";
+        _queueTitleLbl.text = @"Cider — Offline";
     } else if (total > 0) {
-        _queueTitleLbl.text = [NSString stringWithFormat:@"Cider — A suivre (%d titres)", (int)total];
+        _queueTitleLbl.text = [NSString stringWithFormat:@"Cider — Up Next (%d tracks)", (int)total];
     } else {
-        _queueTitleLbl.text = @"Cider — A suivre";
+        _queueTitleLbl.text = @"Cider — Up Next";
     }
 
     for (UIView *sv in [[_queueScroll subviews] copy]) {
@@ -1966,7 +1966,7 @@ static void registerBundledFontsOnce(void) {
         empty.textAlignment = NSTextAlignmentCenter;
         empty.font = [UIFont systemFontOfSize:14.0f];
         empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
-        empty.text = online ? @"Aucune musique dans la file d'attente." : @"Lance Cider sur ton PC pour voir la file d'attente.";
+        empty.text = online ? @"No songs in queue." : @"Launch Cider on your PC to see the queue.";
         [_queueScroll addSubview:empty];
         [empty release];
         _queueScroll.contentSize = CGSizeMake(lw, _queueScroll.bounds.size.height);
@@ -2134,7 +2134,7 @@ static void registerBundledFontsOnce(void) {
     _discordHeaderLbl.opaque = YES;
     _discordHeaderLbl.font = [UIFont boldSystemFontOfSize:15.0f];
     _discordHeaderLbl.textColor = [UIColor colorWithRed:0.72f green:0.65f blue:1.0f alpha:1.0f];
-    _discordHeaderLbl.text = @"Vocal Discord";
+    _discordHeaderLbl.text = @"Discord Voice";
     [rightBox addSubview:_discordHeaderLbl];
     [_discordHeaderLbl release];
 
@@ -2240,9 +2240,9 @@ static void registerBundledFontsOnce(void) {
     NSArray *users = [_discordVoice objectForKey:@"users"];
 
     if ([ch isKindOfClass:[NSString class]] && [ch length] > 0) {
-        _discordHeaderLbl.text = [NSString stringWithFormat:@"Vocal Discord — %@", ch];
+        _discordHeaderLbl.text = [NSString stringWithFormat:@"Discord Voice — %@", ch];
     } else {
-        _discordHeaderLbl.text = @"Vocal Discord";
+        _discordHeaderLbl.text = @"Discord Voice";
     }
 
     if (![users isKindOfClass:[NSArray class]] || [users count] == 0) {
@@ -2254,8 +2254,8 @@ static void registerBundledFontsOnce(void) {
         empty.font = [UIFont systemFontOfSize:14.0f];
         empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
         empty.text = ([ch length] > 0)
-            ? @"Tu es seul dans le salon vocal"
-            : @"Rejoins un salon vocal Discord\npour regler le volume de chaque personne";
+            ? @"You are alone in the voice channel"
+            : @"Join a Discord voice channel\nto adjust each user's volume";
         [_discordScroll addSubview:empty];
         [empty release];
         _discordScroll.contentSize = CGSizeMake(w, _discordScroll.bounds.size.height);
@@ -2466,7 +2466,7 @@ static void registerBundledFontsOnce(void) {
     titleLbl.opaque = YES;
     titleLbl.font = [UIFont boldSystemFontOfSize:16.0f];
     titleLbl.textColor = [UIColor whiteColor];
-    titleLbl.text = @"Centre de Controle";
+    titleLbl.text = @"Control Center";
     [_screenPanel addSubview:titleLbl];
     [titleLbl release];
 
@@ -2485,7 +2485,7 @@ static void registerBundledFontsOnce(void) {
     bTitle.opaque = YES;
     bTitle.font = [UIFont boldSystemFontOfSize:13.0f];
     bTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
-    bTitle.text = @"Luminosite Ecrans PC (Tous)";
+    bTitle.text = @"PC Monitors Brightness (All)";
     [_screenPanel addSubview:bTitle];
     [bTitle release];
 
@@ -2528,7 +2528,7 @@ static void registerBundledFontsOnce(void) {
     ipTitle.opaque = YES;
     ipTitle.font = [UIFont boldSystemFontOfSize:13.0f];
     ipTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
-    ipTitle.text = @"Luminosite iPad";
+    ipTitle.text = @"iPad Brightness";
     [_screenPanel addSubview:ipTitle];
     [ipTitle release];
 
@@ -2559,7 +2559,7 @@ static void registerBundledFontsOnce(void) {
     inTitle.opaque = YES;
     inTitle.font = [UIFont boldSystemFontOfSize:13.0f];
     inTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
-    inTitle.text = @"Input Source — Ecran Principal";
+    inTitle.text = @"Input Source — Main Monitor";
     [_screenPanel addSubview:inTitle];
     [inTitle release];
 
@@ -2586,7 +2586,7 @@ static void registerBundledFontsOnce(void) {
     auTitle.opaque = YES;
     auTitle.font = [UIFont boldSystemFontOfSize:13.0f];
     auTitle.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
-    auTitle.text = @"Sortie Son PC";
+    auTitle.text = @"PC Audio Output";
     [_screenPanel addSubview:auTitle];
     [auTitle release];
 
@@ -2814,13 +2814,13 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 - (void)updateStatusText {
     NSString *tr = (_transportName && [_transportName length] > 0) ? _transportName : @"USB";
     if (!_usbConnected) {
-        _statusLabel.text = @"Attente PC...";
+        _statusLabel.text = @"Waiting for PC...";
         _statusDot.backgroundColor = [UIColor colorWithRed:0.95f green:0.65f blue:0.25f alpha:1.0f];
     } else if (_odConnected) {
         _statusLabel.text = [NSString stringWithFormat:@"%@ + OpenDeck", tr];
         _statusDot.backgroundColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f];
     } else {
-        _statusLabel.text = [NSString stringWithFormat:@"%@ Connecte", tr];
+        _statusLabel.text = [NSString stringWithFormat:@"%@ Connected", tr];
         _statusDot.backgroundColor = [UIColor colorWithRed:0.35f green:0.68f blue:1.0f alpha:1.0f];
     }
 }
@@ -2841,7 +2841,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     for (UIButton *b in _pillButtons) [b removeFromSuperview];
     [_pillButtons removeAllObjects];
 
-    NSArray *titles = [NSArray arrayWithObjects:@"OpenDeck", @"Monitoring", @"Mixeur", nil];
+    NSArray *titles = [NSArray arrayWithObjects:@"OpenDeck", @"Monitoring", @"Mixer", nil];
     NSInteger count = 3;
     CGFloat w = self.view.bounds.size.width;
     CGFloat segW = 130.0f;
@@ -3325,7 +3325,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         NSString *t = [np objectForKey:@"title"];
         NSString *a = [np objectForKey:@"artist"];
         _npTitleLabel.text = ([t isKindOfClass:[NSString class]] && [t length] > 0) ? t : @"Cider 4";
-        _npArtistLabel.text = ([a isKindOfClass:[NSString class]] && [a length] > 0) ? a : @"En pause";
+        _npArtistLabel.text = ([a isKindOfClass:[NSString class]] && [a length] > 0) ? a : @"Paused";
     }
     NSDictionary *ts = [parsed objectForKey:@"toggleStates"];
     BOOL toggleChanged = (ts && ![ts isEqualToDictionary:_toggleStates]);
@@ -3353,7 +3353,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         _barMuteBtn.backgroundColor = muted
             ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
             : [UIColor colorWithRed:0.18f green:0.21f blue:0.28f alpha:1.0f];
-        [_barMuteBtn setTitle:(muted ? @"OFF" : @"SON") forState:UIControlStateNormal];
+        [_barMuteBtn setTitle:(muted ? @"OFF" : @"SOUND") forState:UIControlStateNormal];
         if (!_isDraggingBarVol) {
             _barVolLabel.text = volStr;
             if (!muted) {

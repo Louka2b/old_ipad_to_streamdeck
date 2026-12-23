@@ -519,7 +519,7 @@ class USBDeckBridge:
 
     def _widget_push_loop(self):
         while self._running:
-            time.sleep(0.5 if (self.connected and self.active_tab == 1) else 2.0)
+            time.sleep(1.0 if (self.connected and self.active_tab == 1) else 2.0)
             if self.connected:
                 self.push_widgets()
 

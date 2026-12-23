@@ -56,7 +56,7 @@
           "command": ""
         },
         {
-          "label": "Reseau",
+          "label": "Network",
           "widget": "net",
           "subWidget": "net_info",
           "graphWidget": "net_pct",
@@ -66,7 +66,7 @@
           "command": ""
         },
         {
-          "label": "CG Usage",
+          "label": "GPU Usage",
           "widget": "gpu_usage",
           "subWidget": "gpu_info",
           "color": "#161b22",
@@ -84,7 +84,7 @@
           "command": ""
         },
         {
-          "label": "Encodage CG",
+          "label": "GPU Encode",
           "widget": "gpu_enc",
           "subtitle": "VCN Encode",
           "color": "#161b22",
@@ -93,7 +93,7 @@
           "command": ""
         },
         {
-          "label": "Decodage CG",
+          "label": "GPU Decode",
           "widget": "gpu_dec",
           "subtitle": "VCN Decode",
           "color": "#161b22",

@@ -503,12 +503,12 @@ def _read_disk_detail():
         return win_backend.read_disk_detail()
     global _prev_disk
     busy_pct = "0%"
-    rw_str = "0 Ko/s"
+    rw_str = "0 KB/s"
     free_str = ""
     try:
         u = shutil.disk_usage("/")
         if u.total > 0:
-            free_str = f"{u.free / (1024 ** 3):.0f}G libre"
+            free_str = f"{u.free / (1024 ** 3):.0f}G free"
     except Exception:
         pass
     try:
@@ -537,9 +537,9 @@ def _read_disk_detail():
                     busy_pct = f"{max(0, min(100, pct))}%"
                     mbps = d_bytes / (dt * 1024.0 * 1024.0)
                     if mbps >= 1.0:
-                        rw_str = f"{mbps:.1f} Mo/s"
+                        rw_str = f"{mbps:.1f} MB/s"
                     else:
-                        rw_str = f"{d_bytes / (dt * 1024.0):.0f} Ko/s"
+                        rw_str = f"{d_bytes / (dt * 1024.0):.0f} KB/s"
             _prev_disk = (now, io_ms, sectors)
     except Exception:
         pass
@@ -601,7 +601,7 @@ def _fmt_rate(bps_bytes):
         return f"{mbps:.0f} Mb/s"
     if mbps >= 1.0:
         return f"{mbps:.1f} Mb/s"
-    return f"{bps_bytes / 1024.0:.0f} Ko/s"
+    return f"{bps_bytes / 1024.0:.0f} KB/s"
 
 
 def _read_net_speed():
@@ -626,7 +626,7 @@ def _read_net_speed():
         now = time.monotonic()
         if _prev_net is None:
             _prev_net = (now, rx_tot, tx_tot)
-            return "0 Ko/s", "Down 0 Ko/s\nUp 0 Ko/s", "0%"
+            return "0 KB/s", "Down 0 KB/s\nUp 0 KB/s", "0%"
         dt = max(0.1, now - _prev_net[0])
         drx = max(0, rx_tot - _prev_net[1])
         dtx = max(0, tx_tot - _prev_net[2])
@@ -639,7 +639,7 @@ def _read_net_speed():
         pct = max(0, min(100, int(round(tot_mbps))))
         return label, info, f"{pct}%"
     except Exception:
-        return "0 Ko/s", "Down 0 Ko/s\nUp 0 Ko/s", "0%"
+        return "0 KB/s", "Down 0 KB/s\nUp 0 KB/s", "0%"
 
 
 def _read_ram_detail():
@@ -823,7 +823,7 @@ def _read_audio_sinks():
         global _audio_none_active
         _audio_none_active = (default_sink == "ipad_none_sink")
         none_active = _audio_none_active or (not any(sk.get("active") for sk in sinks))
-        sinks.append({"name": "none", "label": "Aucune sortie (Rien)", "active": none_active})
+        sinks.append({"name": "none", "label": "No output (None)", "active": none_active})
         return sinks[:6]
     except Exception:
         return []
@@ -1264,7 +1264,7 @@ def _widget_worker_loop():
             _widget_cache["ts"] = time.time()
         except Exception:
             pass
-        time.sleep(0.5 if (USB_BRIDGE is not None and USB_BRIDGE.connected and getattr(USB_BRIDGE, "active_tab", 0) == 1) else 2.0)
+        time.sleep(1.0 if (USB_BRIDGE is not None and USB_BRIDGE.connected and getattr(USB_BRIDGE, "active_tab", 0) == 1) else 2.0)
 
 
 def get_widgets():

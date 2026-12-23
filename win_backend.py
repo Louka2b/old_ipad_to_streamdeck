@@ -67,7 +67,7 @@ def _fmt_rate(bps_bytes):
         return f"{mbps:.0f} Mb/s"
     if mbps >= 1.0:
         return f"{mbps:.1f} Mb/s"
-    return f"{bps_bytes / 1024.0:.0f} Ko/s"
+    return f"{bps_bytes / 1024.0:.0f} KB/s"
 
 
 def read_cpu_percent():
@@ -105,13 +105,13 @@ def read_ram_detail():
 def read_disk_detail():
     global _prev_disk
     busy_pct = "0%"
-    rw_str = "0 Ko/s"
+    rw_str = "0 KB/s"
     free_str = ""
     try:
         sys_drive = os.environ.get("SystemDrive", "C:") + "\\"
         u = shutil.disk_usage(sys_drive)
         if u.total > 0:
-            free_str = f"{u.free / (1024 ** 3):.0f}G libre"
+            free_str = f"{u.free / (1024 ** 3):.0f}G free"
     except Exception:
         pass
     if psutil:
@@ -128,9 +128,9 @@ def read_disk_detail():
                         d_ms = max(0, busy_ms - _prev_disk[2])
                         mbps = d_bytes / (dt * 1024.0 * 1024.0)
                         if mbps >= 1.0:
-                            rw_str = f"{mbps:.1f} Mo/s"
+                            rw_str = f"{mbps:.1f} MB/s"
                         else:
-                            rw_str = f"{d_bytes / (dt * 1024.0):.0f} Ko/s"
+                            rw_str = f"{d_bytes / (dt * 1024.0):.0f} KB/s"
                         pct = int(round(min(100.0, (d_ms / (dt * 1000.0)) * 100.0)))
                         busy_pct = f"{max(0, min(100, pct))}%"
                 _prev_disk = (now, tot_bytes, busy_ms)
@@ -142,13 +142,13 @@ def read_disk_detail():
 def read_net_speed():
     global _prev_net
     if not psutil:
-        return "0 Ko/s", "Down 0 Ko/s\nUp 0 Ko/s", "0%"
+        return "0 KB/s", "Down 0 KB/s\nUp 0 KB/s", "0%"
     try:
         c = psutil.net_io_counters()
         now = time.monotonic()
         if _prev_net is None:
             _prev_net = (now, c.bytes_recv, c.bytes_sent)
-            return "0 Ko/s", "Down 0 Ko/s\nUp 0 Ko/s", "0%"
+            return "0 KB/s", "Down 0 KB/s\nUp 0 KB/s", "0%"
         dt = max(0.1, now - _prev_net[0])
         drx = max(0, c.bytes_recv - _prev_net[1])
         dtx = max(0, c.bytes_sent - _prev_net[2])
@@ -161,7 +161,7 @@ def read_net_speed():
         pct = max(0, min(100, int(round(tot_mbps))))
         return label, info, f"{pct}%"
     except Exception:
-        return "0 Ko/s", "Down 0 Ko/s\nUp 0 Ko/s", "0%"
+        return "0 KB/s", "Down 0 KB/s\nUp 0 KB/s", "0%"
 
 
 def _poll_nvidia_smi():
