@@ -417,14 +417,22 @@ def read_hwmon_sensors():
 # ---------------------------------------------------------------------------
 # 2. Windows Audio Control (Master Volume, Mute, Per-App Mixer, Output Switch)
 # ---------------------------------------------------------------------------
-def _get_endpoint_volume():
-    _com_init()
+def _endpoint_volume_from_device(dev):
+    """Compatible pycaw ancien (IMMDevice.Activate) et recent (AudioDevice.EndpointVolume)."""
     from ctypes import cast, POINTER
     from comtypes import CLSCTX_ALL
-    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-    devices = AudioUtilities.GetSpeakers()
-    iface = devices.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+    from pycaw.pycaw import IAudioEndpointVolume
+    ev = getattr(dev, "EndpointVolume", None)
+    if ev is not None:
+        return ev
+    iface = dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
     return cast(iface, POINTER(IAudioEndpointVolume))
+
+
+def _get_endpoint_volume():
+    _com_init()
+    from pycaw.pycaw import AudioUtilities
+    return _endpoint_volume_from_device(AudioUtilities.GetSpeakers())
 
 
 def read_volume():
@@ -481,9 +489,13 @@ def toggle_all_mic_mute():
         from ctypes import cast, POINTER
         from comtypes import CLSCTX_ALL
         from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
-        mic = AudioUtilities.GetMicrophone()
-        iface = mic.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-        vol = cast(iface, POINTER(IAudioEndpointVolume))
+        if hasattr(AudioUtilities, "GetMicrophone"):
+            mic = AudioUtilities.GetMicrophone()
+        else:
+            from pycaw.constants import EDataFlow, ERole
+            enum = AudioUtilities.GetDeviceEnumerator()
+            mic = enum.GetDefaultAudioEndpoint(EDataFlow.eCapture.value, ERole.eMultimedia.value)
+        vol = _endpoint_volume_from_device(mic)
         m = vol.GetMute()
         vol.SetMute(0 if m else 1, None)
         return True, ("Micro ON" if m else "Micro MUTE")
