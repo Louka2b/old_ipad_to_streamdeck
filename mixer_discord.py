@@ -607,7 +607,17 @@ $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMa
 $s = $mgr.GetCurrentSession()
 if ($s) {
   $p = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-  @{title=$p.Title; artist=$p.Artist; album=$p.AlbumTitle} | ConvertTo-Json -Compress
+  $art = ''
+  try {
+    [void][Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
+    if ($p.Thumbnail) {
+      $st = Await ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+      $ms = New-Object System.IO.MemoryStream
+      [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st).CopyTo($ms)
+      $art = [Convert]::ToBase64String($ms.ToArray())
+    }
+  } catch {}
+  @{title=$p.Title; artist=$p.Artist; album=$p.AlbumTitle; art=$art} | ConvertTo-Json -Compress
 }
 } catch {}
 """
@@ -616,7 +626,7 @@ if ($s) {
     def _poll_smtc(self):
         """Windows : musique en cours de n'importe quel lecteur (Spotify, navigateur, Cider...) via les controles multimedia."""
         if not IS_WINDOWS or time.time() - self._smtc_ts < 3.5:
-            return
+            return None
         self._smtc_ts = time.time()
         try:
             out = subprocess.check_output(
@@ -625,9 +635,23 @@ if ($s) {
             ).decode("utf-8", "replace").strip()
             if out:
                 d = json.loads(out.splitlines()[-1])
+                old_key = (self.info.get("title"), self.info.get("artist"))
                 self.info = {"title": d.get("title") or "", "artist": d.get("artist") or "", "album": d.get("album") or ""}
+                b64 = d.get("art") or ""
+                if b64 and (old_key != (self.info["title"], self.info["artist"]) or not self.art_bytes):
+                    import base64
+                    raw = base64.b64decode(b64)
+                    if HAS_PIL:
+                        im = Image.open(io.BytesIO(raw)).convert("RGB")
+                        im.thumbnail((200, 200))
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=85)
+                        raw = buf.getvalue()
+                    self.art_bytes = raw
+                    return raw
         except Exception:
             pass
+        return None
 
     def poll(self):
         """Returns (info_dict, new_artwork_bytes_or_None)."""
@@ -661,11 +685,10 @@ if ($s) {
                 except Exception:
                     pass
             if not title:
-                self._poll_smtc()
+                new_art = self._poll_smtc() or new_art
             return self.info, new_art
         except Exception:
-            self._poll_smtc()
-            return self.info, None
+            return self.info, self._poll_smtc()
 
     def control(self, action):
         """Send playback command ('previous', 'playpause', 'next') to Cider 4, fallback playerctl."""
