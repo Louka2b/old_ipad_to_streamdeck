@@ -241,6 +241,7 @@ _widget_cache = {"ts": 0.0, "values": {}, "sinks": [], "mixerApps": [], "discord
 _prev_cpu = None
 _prev_gpu_eng = None
 _prev_net = None
+_prev_disk = None
 DISCORD_VOICE = DiscordVoiceClient()
 SOUNDBOARD_MUTER = DiscordSoundboardMuter()
 CIDER_NP = CiderNowPlaying()
@@ -267,15 +268,49 @@ def _read_cpu_speed():
 
 
 def _read_disk_detail():
+    global _prev_disk
+    busy_pct = "0%"
+    rw_str = "0 Ko/s"
+    free_str = ""
     try:
         u = shutil.disk_usage("/")
         if u.total > 0:
-            pct = int(round(100.0 * u.used / u.total))
-            free_gb = u.free / (1024 ** 3)
-            return f"{pct}%", f"{free_gb:.0f}G libre"
+            free_str = f"{u.free / (1024 ** 3):.0f}G libre"
     except Exception:
         pass
-    return "--%", ""
+    try:
+        io_ms = None
+        sectors = 0
+        with open("/proc/diskstats", "r", encoding="utf-8") as f:
+            for line in f:
+                cols = line.split()
+                if len(cols) < 13:
+                    continue
+                dev = cols[2]
+                # Prefer primary NVMe drive (nvme0n1), else any whole disk
+                if dev == "nvme0n1" or (io_ms is None and (dev.startswith("nvme") and "p" not in dev)):
+                    io_ms = int(cols[12])
+                    sectors = int(cols[5]) + int(cols[9])
+                    if dev == "nvme0n1":
+                        break
+        now = time.monotonic()
+        if io_ms is not None:
+            if _prev_disk is not None:
+                dt = now - _prev_disk[0]
+                if dt > 0.1:
+                    d_ms = max(0, io_ms - _prev_disk[1])
+                    d_bytes = max(0, sectors - _prev_disk[2]) * 512.0
+                    pct = int(round(100.0 * d_ms / (dt * 1000.0)))
+                    busy_pct = f"{max(0, min(100, pct))}%"
+                    mbps = d_bytes / (dt * 1024.0 * 1024.0)
+                    if mbps >= 1.0:
+                        rw_str = f"{mbps:.1f} Mo/s"
+                    else:
+                        rw_str = f"{d_bytes / (dt * 1024.0):.0f} Ko/s"
+            _prev_disk = (now, io_ms, sectors)
+    except Exception:
+        pass
+    return busy_pct, rw_str, free_str
 
 
 def _read_hwmon_sensors():
@@ -696,12 +731,13 @@ def _widget_worker_loop():
             gpu_u, gpu_v, gpu_e, gpu_d = _read_gpu_stats()
             cpu_t, gpu_t, gpu_p, gpu_clk, nvme_t = _read_hwmon_sensors()
             cpu_spd = _read_cpu_speed()
-            disk_pct, disk_free = _read_disk_detail()
+            disk_pct, disk_rw, disk_free = _read_disk_detail()
             net_lbl, net_pct = _read_net_speed()
             ram_pct, ram_gb = _read_ram_detail()
             cpu_info = f"{cpu_t}\n{cpu_spd}" if cpu_spd else cpu_t
             gpu_info = f"{gpu_t}\n{gpu_p}\n{gpu_clk}" if gpu_clk else f"{gpu_t}\n{gpu_p}"
-            disk_info = f"{disk_free}\n{nvme_t}" if nvme_t else disk_free
+            disk_lines = [x for x in (disk_rw, nvme_t, disk_free) if x]
+            disk_info = "\n".join(disk_lines)
             _widget_cache["values"] = {
                 "clock": time.strftime("%H:%M"),
                 "date": time.strftime("%d/%m"),
