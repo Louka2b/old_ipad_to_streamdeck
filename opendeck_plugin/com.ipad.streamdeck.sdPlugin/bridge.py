@@ -351,6 +351,20 @@ class OpenDeckBridge:
                             })
                         elif etype == "rerenderImages":
                             self.send_ws({"event": "rerenderImages", "payload": self.device_id})
+                        elif etype == "refreshObsProfile":
+                            # Force obs-tools willAppear on all OBS keys once OBS WebSocket comes online
+                            try:
+                                if sys.platform == "win32":
+                                    pf = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "opendeck", "profiles", "ip-ipad1.json")
+                                else:
+                                    pf = os.path.expanduser("~/.config/opendeck/profiles/ip-ipad1.json")
+                                cur = json.load(open(pf, "r", encoding="utf-8")).get("selected_profile", "")
+                                if cur.lower() == "obs":
+                                    self.send_ws({"event": "switchToProfile", "context": self.plugin_uuid, "device": self.device_id, "payload": {"profile": "Default"}})
+                                    time.sleep(0.15)
+                                    self.send_ws({"event": "switchToProfile", "context": self.plugin_uuid, "device": self.device_id, "payload": {"profile": cur}})
+                            except Exception:
+                                self.send_ws({"event": "rerenderImages", "payload": self.device_id})
                         elif etype == "resize":
                             self.register_device(
                                 ev.get("name", self.device_name),

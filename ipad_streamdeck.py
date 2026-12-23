@@ -215,11 +215,15 @@ class OpenDeckState:
                             changed = True
                             usb_actions.append(("img", int(pos), b""))
         if usb_actions and USB_BRIDGE is not None:
+            has_clear = False
+            img_items = []
             for act in usb_actions:
                 if act[0] == "clear":
-                    USB_BRIDGE.push_od_clear()
+                    has_clear = True
+                    img_items.clear()
                 else:
-                    USB_BRIDGE.push_od_image(act[1], act[2])
+                    img_items.append((act[1], act[2]))
+            USB_BRIDGE.push_od_batch(has_clear, img_items)
         if changed:
             notify_state_change()
 
@@ -2340,6 +2344,26 @@ def _reset_opendeck_profile_to_default():
         pass
 
 
+def _obs_online_watcher_loop():
+    """When OBS WebSocket (127.0.0.1:4455) transitions offline -> online, refresh OpenDeck OBS keys!"""
+    was_online = False
+    while True:
+        online = False
+        try:
+            s = socket.create_connection(("127.0.0.1", 4455), timeout=0.4)
+            s.close()
+            online = True
+        except Exception:
+            online = False
+        if online and not was_online:
+            # Give obs-tools 2.5s to connect to OBS WebSocket, then trigger a clean profile refresh
+            time.sleep(2.5)
+            if OPENDECK.is_connected():
+                OPENDECK.push_event({"event": "refreshObsProfile"})
+        was_online = online
+        time.sleep(2.0)
+
+
 def main():
     _reset_opendeck_profile_to_default()
     try:
@@ -2349,6 +2373,7 @@ def main():
         pass
     threading.Thread(target=_widget_worker_loop, daemon=True).start()
     threading.Thread(target=_clipboard_and_ping_worker_loop, daemon=True).start()
+    threading.Thread(target=_obs_online_watcher_loop, daemon=True).start()
     threading.Thread(target=_monitor_worker_loop, daemon=True).start()
     _init_usb_bridge()
     threading.Thread(target=_ipad_audio_streamer_loop, daemon=True).start()

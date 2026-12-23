@@ -267,6 +267,18 @@ class USBDeckBridge:
             self._od_clear_pending = True
             self._od_cond.notify()
 
+    def push_od_batch(self, clear, img_items):
+        """Atomically enqueue clear + all scene icons under one lock (prevents dropped icons!)."""
+        if not self.connected:
+            return
+        with self._od_cond:
+            if clear:
+                self._od_img_pending.clear()
+                self._od_clear_pending = True
+            for pos, raw_bytes in img_items:
+                self._od_img_pending[int(pos)] = raw_bytes or b""
+            self._od_cond.notify()
+
     def _od_sender_loop(self):
         while self._running:
             clear = False
