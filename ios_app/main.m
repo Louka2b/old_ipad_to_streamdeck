@@ -35,7 +35,8 @@
 #define MSG_OD_IMG_REF       0x0A
 #define MSG_CIDER_QUEUE      0x0B
 #define MSG_OPEN_OVERLAY     0x0C
-#define OD_IMG_CACHE_MAX     128
+#define MSG_OD_BATCH         0x0D
+#define OD_IMG_CACHE_MAX     160
 
 static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
     uint64_t h = 0xCBF29CE484222325ULL;
@@ -655,6 +656,7 @@ static float parseWidgetPercent(NSString *val) {
     NSInteger _odRows;
     NSInteger _odCols;
     CGFloat _odKeySize;
+    BOOL _odPrewarmStarted;
     NSInteger _brightness;
 
     int _clientSock;
@@ -2928,6 +2930,47 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     CGFloat keyH = floorf((availH - gap * (rows - 1)) / rows);
     CGFloat keySize = MIN(MIN(keyW, keyH), 180.0f);
     _odKeySize = keySize;
+    if (!_odPrewarmStarted && _odDiskCacheDir) {
+        _odPrewarmStarted = YES;
+        CGFloat warmSize = keySize;
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+            NSAutoreleasePool *wp = [[NSAutoreleasePool alloc] init];
+            NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:_odDiskCacheDir error:nil];
+            NSInteger loaded = 0;
+            for (NSString *fn in files) {
+                if (loaded >= 96) break;
+                if ([fn length] != 20 || ![fn hasSuffix:@".jpg"]) continue;
+                unsigned long long hv = 0;
+                if (sscanf([fn UTF8String], "%16llx.jpg", &hv) != 1) continue;
+                NSNumber *hKey = [NSNumber numberWithUnsignedLongLong:(uint64_t)hv];
+                BOOL already = NO;
+                @synchronized(_odImgCache) {
+                    already = ([_odImgCache objectForKey:hKey] != nil);
+                }
+                if (already) continue;
+                NSData *d = [NSData dataWithContentsOfFile:[_odDiskCacheDir stringByAppendingPathComponent:fn]];
+                if (!d) continue;
+                UIImage *raw = [UIImage imageWithData:d];
+                if (!raw) continue;
+                UIImage *rounded = makeRoundedKeyImage(raw, warmSize, 16.0f);
+                if (rounded) {
+                    @synchronized(_odImgCache) {
+                        if (![_odImgCache objectForKey:hKey]) {
+                            [_odImgCache setObject:rounded forKey:hKey];
+                            [_odImgCacheOrder addObject:hKey];
+                            if ([_odImgCacheOrder count] > OD_IMG_CACHE_MAX) {
+                                NSNumber *evict = [_odImgCacheOrder objectAtIndex:0];
+                                [_odImgCache removeObjectForKey:evict];
+                                [_odImgCacheOrder removeObjectAtIndex:0];
+                            }
+                        }
+                    }
+                    loaded++;
+                }
+            }
+            [wp release];
+        });
+    }
 
     CGFloat totalW = cols * keySize + (cols - 1) * gap;
     CGFloat totalH = rows * keySize + (rows - 1) * gap;
@@ -3593,6 +3636,67 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [self applyDecodedODImage:nil forPos:pos];
                         });
                     }
+                } else if (mtype == MSG_OD_BATCH && len >= 9) {
+                    const uint8_t *bytes = (const uint8_t *)[buf bytes];
+                    uint32_t count = len / 9;
+                    NSMutableDictionary *batchMap = [[NSMutableDictionary alloc] initWithCapacity:count];
+                    for (uint32_t idx = 0; idx < count; idx++) {
+                        const uint8_t *entry = bytes + idx * 9;
+                        NSInteger pos = entry[0];
+                        uint64_t h = 0;
+                        for (int k = 0; k < 8; k++) h = (h << 8) | (uint64_t)entry[1 + k];
+                        NSNumber *pKey = [NSNumber numberWithInteger:pos];
+                        if (h == 0) {
+                            [batchMap setObject:[NSNull null] forKey:pKey];
+                            continue;
+                        }
+                        NSNumber *hKey = [NSNumber numberWithUnsignedLongLong:h];
+                        UIImage *cached = nil;
+                        @synchronized(_odImgCache) {
+                            cached = [[_odImgCache objectForKey:hKey] retain];
+                            if (cached) {
+                                [_odImgCacheOrder removeObject:hKey];
+                                [_odImgCacheOrder addObject:hKey];
+                            }
+                        }
+                        if (!cached) {
+                            NSString *diskPath = [_odDiskCacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx.jpg", (unsigned long long)h]];
+                            NSData *diskData = [NSData dataWithContentsOfFile:diskPath];
+                            if (diskData) {
+                                UIImage *raw = [UIImage imageWithData:diskData];
+                                if (raw) {
+                                    cached = [makeRoundedKeyImage(raw, _odKeySize, 16.0f) retain];
+                                    @synchronized(_odImgCache) {
+                                        [_odImgCache setObject:cached forKey:hKey];
+                                        [_odImgCacheOrder removeObject:hKey];
+                                        [_odImgCacheOrder addObject:hKey];
+                                        if ([_odImgCacheOrder count] > OD_IMG_CACHE_MAX) {
+                                            NSNumber *evict = [_odImgCacheOrder objectAtIndex:0];
+                                            [_odImgCache removeObjectForKey:evict];
+                                            [_odImgCacheOrder removeObjectAtIndex:0];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (cached) {
+                            [batchMap setObject:cached forKey:pKey];
+                            [cached release];
+                        } else {
+                            [self sendFrameType:MSG_OD_NEED_IMG payload:entry length:9];
+                        }
+                    }
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [CATransaction begin];
+                        [CATransaction setDisableActions:YES];
+                        for (NSNumber *pKey in batchMap) {
+                            id val = [batchMap objectForKey:pKey];
+                            UIImage *im = (val == [NSNull null]) ? nil : (UIImage *)val;
+                            [self applyDecodedODImage:im forPos:[pKey integerValue]];
+                        }
+                        [CATransaction commit];
+                        [batchMap release];
+                    });
                 } else if (mtype == MSG_OD_IMG_REF && len >= 9) {
                     const uint8_t *bytes = (const uint8_t *)[buf bytes];
                     NSInteger pos = bytes[0];

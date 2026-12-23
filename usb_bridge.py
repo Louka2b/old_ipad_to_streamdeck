@@ -52,7 +52,8 @@ MSG_AUDIO_PCM = 0x09
 MSG_OD_IMG_REF = 0x0A
 MSG_CIDER_QUEUE = 0x0B
 MSG_OPEN_OVERLAY = 0x0C
-OD_IMG_CACHE_MAX = 128
+MSG_OD_BATCH = 0x0D
+OD_IMG_CACHE_MAX = 160
 
 
 def _fnv1a_64(data):
@@ -299,25 +300,33 @@ class USBDeckBridge:
             if not self.connected:
                 continue
             # Pack entire scene-switch batch into ONE atomic TCP write.
-            # Send 9-byte MSG_OD_IMG_REF if iPad already has this icon saved on disk/RAM,
-            # else send full compact JPEG (~2.5KB) which iPad saves permanently to disk!
+            # Group cached refs + clears into a single MSG_OD_BATCH frame so iPad flips
+            # all 15 buttons in ONE GPU frame (zero progressive pop-in, zero flicker!).
             wire = bytearray()
+            batch_refs = bytearray()
             new_hashes = []
             if clear:
                 wire += struct.pack(">BI", MSG_OD_CLEAR, 0)
             for pos, raw_bytes in items:
                 if not raw_bytes:
-                    p = struct.pack(">B", int(pos))
-                    wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
+                    batch_refs += struct.pack(">BQ", int(pos), 0)
                     continue
                 h = _fnv1a_64(raw_bytes)
                 if h in self._od_sent_hashes:
-                    p = struct.pack(">BQ", int(pos), h)
-                    wire += struct.pack(">BI", MSG_OD_IMG_REF, len(p)) + p
+                    batch_refs += struct.pack(">BQ", int(pos), h)
                 else:
                     p = struct.pack(">B", int(pos)) + raw_bytes
                     wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
                     new_hashes.append(h)
+            if len(batch_refs) == 9:
+                pos0, h0 = struct.unpack(">BQ", batch_refs)
+                if h0 == 0:
+                    p = struct.pack(">B", pos0)
+                    wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
+                else:
+                    wire += struct.pack(">BI", MSG_OD_IMG_REF, 9) + batch_refs
+            elif len(batch_refs) > 9:
+                wire += struct.pack(">BI", MSG_OD_BATCH, len(batch_refs)) + batch_refs
             if wire:
                 with self.send_lock:
                     if self.sock:

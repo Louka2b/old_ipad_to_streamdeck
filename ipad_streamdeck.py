@@ -112,10 +112,144 @@ class OpenDeckState:
         self.device = {"id": "ip-ipad1", "name": "iPad Stream Deck", "rows": 3, "columns": 5}
         self.images_raw = {}      # str(position) -> (bytes, content_type)
         self.image_hashes = {}    # str(position) -> bytes digest of data_uri
+        self.image_raw_hashes = {}  # str(position) -> bytes digest of decoded raw_bytes
         self.image_versions = {}  # str(position) -> int
         self.brightness = 100
         self.version = 1
         self.pending_events = []
+        self.current_profile = "Default"
+        self._optimistic_until = 0.0
+        self._profile_meta_cache = {}  # profile -> (mtime, switch_targets, active_slots)
+        self.scene_snapshots = {}      # profile -> {int(pos): raw_bytes}
+        self._snap_dirty = False
+        self._snap_last_save = 0.0
+        self._snap_path = os.path.join(
+            os.environ.get("APPDATA", os.path.expanduser("~")) if IS_WINDOWS else os.path.expanduser("~/.config"),
+            "ipad-streamdeck",
+            "scene_snapshots.json",
+        )
+        self._load_scene_snapshots()
+
+    def _opendeck_profiles_dir(self):
+        if IS_WINDOWS:
+            return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "opendeck", "profiles")
+        return os.path.expanduser("~/.config/opendeck/profiles")
+
+    def _read_selected_profile(self):
+        try:
+            p = os.path.join(self._opendeck_profiles_dir(), "ip-ipad1.json")
+            with open(p, "r", encoding="utf-8") as f:
+                return json.load(f).get("selected_profile") or "Default"
+        except Exception:
+            return self.current_profile or "Default"
+
+    def _get_profile_meta(self, profile_name):
+        p = os.path.join(self._opendeck_profiles_dir(), "ip-ipad1", f"{profile_name}.json")
+        try:
+            mt = os.path.getmtime(p)
+        except OSError:
+            return {}, None
+        cached = self._profile_meta_cache.get(profile_name)
+        if cached and cached[0] == mt:
+            return cached[1], cached[2]
+        targets = {}
+        active = set()
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for idx, slot in enumerate(data.get("keys", [])):
+                if not slot:
+                    continue
+                active.add(idx)
+                act_uuid = (slot.get("action") or {}).get("uuid", "")
+                if act_uuid == "com.amansprojects.starterpack.switchprofile":
+                    targets[idx] = (slot.get("settings") or {}).get("profile") or "Default"
+                elif act_uuid == "opendeck.multiaction":
+                    for child in slot.get("children") or []:
+                        if (child.get("action") or {}).get("uuid") == "com.amansprojects.starterpack.switchprofile":
+                            targets[idx] = (child.get("settings") or {}).get("profile") or "Default"
+                            break
+        except Exception:
+            return {}, None
+        self._profile_meta_cache[profile_name] = (mt, targets, active)
+        return targets, active
+
+    def _load_scene_snapshots(self):
+        try:
+            if not os.path.isfile(self._snap_path):
+                return
+            with open(self._snap_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            for prof, mapping in raw.items():
+                if not isinstance(mapping, dict):
+                    continue
+                d = {}
+                for k, v in mapping.items():
+                    try:
+                        d[int(k)] = base64.b64decode(v)
+                    except Exception:
+                        pass
+                if d:
+                    self.scene_snapshots[prof] = d
+        except Exception:
+            pass
+
+    def _maybe_save_scene_snapshots(self):
+        now = time.time()
+        if not self._snap_dirty or (now - self._snap_last_save) < 2.0:
+            return
+        self._snap_dirty = False
+        self._snap_last_save = now
+        snap_copy = {
+            prof: {str(k): base64.b64encode(v).decode("ascii") for k, v in m.items() if v}
+            for prof, m in self.scene_snapshots.items()
+        }
+        def _write():
+            try:
+                os.makedirs(os.path.dirname(self._snap_path), exist_ok=True)
+                tmp = self._snap_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(snap_copy, f)
+                os.replace(tmp, self._snap_path)
+            except Exception:
+                pass
+        threading.Thread(target=_write, daemon=True).start()
+
+    def on_key_down(self, pos):
+        """Instant 0ms optimistic scene switch when tapping a Switch Profile key."""
+        img_items = None
+        with self.lock:
+            now = time.time()
+            if now >= self._optimistic_until:
+                self.current_profile = self._read_selected_profile()
+            targets, _ = self._get_profile_meta(self.current_profile)
+            target = targets.get(int(pos))
+            if not target or target == self.current_profile:
+                return
+            self.current_profile = target
+            snap = self.scene_snapshots.get(target)
+            if not snap:
+                return
+            _, active_slots = self._get_profile_meta(target)
+            total_slots = max(1, int(self.device.get("rows", 3)) * int(self.device.get("columns", 5)))
+            self._optimistic_until = now + 1.4
+            self.images_raw.clear()
+            self.image_hashes.clear()
+            self.image_raw_hashes.clear()
+            img_items = []
+            for p in range(total_slots):
+                if (active_slots is None or p in active_slots) and p in snap and snap[p]:
+                    rb = snap[p]
+                    key = str(p)
+                    self.images_raw[key] = (rb, "image/jpeg")
+                    self.image_raw_hashes[key] = hashlib.blake2b(rb, digest_size=12).digest()
+                    self.image_versions[key] = self.image_versions.get(key, 0) + 1
+                    img_items.append((p, rb))
+                else:
+                    img_items.append((p, b""))
+            self.version += 1
+        if img_items and USB_BRIDGE is not None:
+            USB_BRIDGE.push_od_batch(False, img_items)
 
     def sync_device_from_config(self, cfg):
         od = cfg.get("opendeck") or {}
@@ -184,9 +318,14 @@ class OpenDeckState:
                     pos = msg.get("position")
                     img = msg.get("image")
                     if pos is None and img is None:
+                        if time.time() < self._optimistic_until:
+                            # Suppress blank-flash CLEAR during instant optimistic scene replay!
+                            continue
+                        self.current_profile = self._read_selected_profile()
                         if self.images_raw:
                             self.images_raw.clear()
                             self.image_hashes.clear()
+                            self.image_raw_hashes.clear()
                             self.image_versions.clear()
                             self.version += 1
                             changed = True
@@ -199,21 +338,34 @@ class OpenDeckState:
                                 continue
                             raw_bytes, ctype = decode_image_for_ios5(img)
                             if raw_bytes:
-                                self.images_raw[key] = (raw_bytes, ctype)
+                                rh = hashlib.blake2b(raw_bytes, digest_size=12).digest()
+                                # Save to scene snapshot for instant future switches
+                                prof = self.current_profile or "Default"
+                                psnap = self.scene_snapshots.setdefault(prof, {})
+                                if psnap.get(int(pos)) != raw_bytes:
+                                    psnap[int(pos)] = raw_bytes
+                                    self._snap_dirty = True
                                 self.image_hashes[key] = h
+                                if self.image_raw_hashes.get(key) == rh:
+                                    # iPad already shows this exact icon from optimistic replay!
+                                    continue
+                                self.images_raw[key] = (raw_bytes, ctype)
+                                self.image_raw_hashes[key] = rh
                                 self.image_versions[key] = self.image_versions.get(key, 0) + 1
                                 self.version += 1
                                 changed = True
                                 usb_actions.append(("img", int(pos), raw_bytes))
                         else:
-                            if key not in self.images_raw and key not in self.image_hashes:
+                            if key not in self.images_raw and key not in self.image_hashes and key not in self.image_raw_hashes:
                                 continue
                             self.images_raw.pop(key, None)
                             self.image_hashes.pop(key, None)
+                            self.image_raw_hashes.pop(key, None)
                             self.image_versions.pop(key, None)
                             self.version += 1
                             changed = True
                             usb_actions.append(("img", int(pos), b""))
+            self._maybe_save_scene_snapshots()
         if usb_actions and USB_BRIDGE is not None:
             has_clear = False
             img_items = []
@@ -291,7 +443,7 @@ def decode_image_for_ios5(data_uri):
                 res = (jpg, "image/jpeg")
         _decoded_uri_cache[key] = res
         _decoded_uri_order.append(key)
-        if len(_decoded_uri_order) > 128:
+        if len(_decoded_uri_order) > 512:
             old = _decoded_uri_order.pop(0)
             _decoded_uri_cache.pop(old, None)
         return res
@@ -1694,6 +1846,8 @@ def _init_usb_bridge():
 
     def _on_od_key(ev_name, pos):
         if OPENDECK.is_connected():
+            if ev_name == "keyDown":
+                OPENDECK.on_key_down(int(pos))
             OPENDECK.push_event({"event": ev_name, "position": int(pos)})
 
     def _on_trigger(page_idx, btn_idx):
