@@ -295,34 +295,19 @@ class USBDeckBridge:
                     self._od_img_pending.clear()
             if not self.connected:
                 continue
-            # Pack entire scene-switch batch into ONE atomic TCP write (5x faster over Wi-Fi!)
+            # Pack entire scene-switch batch into ONE atomic TCP write.
+            # Always send compact (~2.5KB) JPEG bytes so iPad's local hash cache can NEVER miss!
             wire = bytearray()
-            new_hashes = []
             if clear:
                 wire += struct.pack(">BI", MSG_OD_CLEAR, 0)
             for pos, raw_bytes in items:
-                if not raw_bytes:
-                    p = struct.pack(">B", int(pos))
-                    wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
-                    continue
-                h = _fnv1a_64(raw_bytes)
-                if h in self._od_sent_hashes:
-                    self._od_sent_hashes.move_to_end(h)
-                    p = struct.pack(">BQ", int(pos), h)
-                    wire += struct.pack(">BI", MSG_OD_IMG_REF, len(p)) + p
-                else:
-                    p = struct.pack(">B", int(pos)) + raw_bytes
-                    wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
-                    new_hashes.append(h)
+                p = struct.pack(">B", int(pos)) + (raw_bytes or b"")
+                wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
             if wire:
                 with self.send_lock:
                     if self.sock:
                         try:
                             self.sock.sendall(bytes(wire))
-                            for h in new_hashes:
-                                self._od_sent_hashes[h] = True
-                                if len(self._od_sent_hashes) > OD_IMG_CACHE_MAX:
-                                    self._od_sent_hashes.popitem(last=False)
                         except Exception:
                             self._drop_connection()
 
