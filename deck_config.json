@@ -31,7 +31,7 @@
         {
           "label": "CPU",
           "widget": "cpu",
-          "subWidget": "cpu_temp",
+          "subWidget": "cpu_info",
           "color": "#161b22",
           "borderColor": "#3fb950",
           "type": "shell",
@@ -47,9 +47,9 @@
           "command": ""
         },
         {
-          "label": "Temp CPU",
-          "widget": "cpu_temp",
-          "subtitle": "Ryzen",
+          "label": "SSD NVMe",
+          "widget": "disk_pct",
+          "subWidget": "disk_info",
           "color": "#161b22",
           "borderColor": "#f0883e",
           "type": "shell",

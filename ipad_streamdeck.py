@@ -246,11 +246,44 @@ SOUNDBOARD_MUTER = DiscordSoundboardMuter()
 CIDER_NP = CiderNowPlaying()
 
 
+def _read_cpu_speed():
+    try:
+        freqs = []
+        base = "/sys/devices/system/cpu"
+        for name in os.listdir(base):
+            if name.startswith("cpu") and name[3:].isdigit():
+                p = os.path.join(base, name, "cpufreq", "scaling_cur_freq")
+                try:
+                    freqs.append(int(open(p).read().strip()))
+                except OSError:
+                    pass
+        if freqs:
+            # Show active boost clock (top quartile / max) in GHz
+            ghz = max(freqs) / 1_000_000.0
+            return f"{ghz:.1f} GHz"
+    except Exception:
+        pass
+    return ""
+
+
+def _read_disk_detail():
+    try:
+        u = shutil.disk_usage("/")
+        if u.total > 0:
+            pct = int(round(100.0 * u.used / u.total))
+            free_gb = u.free / (1024 ** 3)
+            return f"{pct}%", f"{free_gb:.0f}G libre"
+    except Exception:
+        pass
+    return "--%", ""
+
+
 def _read_hwmon_sensors():
     cpu_temp = "--°C"
     gpu_temp = "--°C"
     gpu_power = "--W"
-    gpu_fan = ""
+    gpu_clk = ""
+    nvme_temp = ""
     try:
         for entry in sorted(os.listdir("/sys/class/hwmon")):
             d = os.path.join("/sys/class/hwmon", entry)
@@ -262,6 +295,12 @@ def _read_hwmon_sensors():
                 try:
                     t = int(open(os.path.join(d, "temp1_input")).read().strip())
                     cpu_temp = f"{int(round(t / 1000.0))}°C"
+                except OSError:
+                    pass
+            elif name == "nvme" and not nvme_temp:
+                try:
+                    t = int(open(os.path.join(d, "temp1_input")).read().strip())
+                    nvme_temp = f"{int(round(t / 1000.0))}°C"
                 except OSError:
                     pass
             elif name == "amdgpu":
@@ -276,13 +315,14 @@ def _read_hwmon_sensors():
                 except OSError:
                     pass
                 try:
-                    rpm = int(open(os.path.join(d, "fan1_input")).read().strip())
-                    gpu_fan = f"{rpm} RPM"
+                    hz = int(open(os.path.join(d, "freq1_input")).read().strip())
+                    mhz = int(round(hz / 1_000_000.0))
+                    gpu_clk = f"{mhz / 1000.0:.2f} GHz" if mhz >= 1000 else f"{mhz} MHz"
                 except OSError:
                     pass
     except Exception:
         pass
-    return cpu_temp, gpu_temp, gpu_power, gpu_fan
+    return cpu_temp, gpu_temp, gpu_power, gpu_clk, nvme_temp
 
 
 def _read_net_speed():
@@ -460,7 +500,7 @@ def _read_drm_engine_ns():
             for fd in fds:
                 try:
                     with open(f"{fdir}/{fd}", "r", encoding="utf-8", errors="ignore") as f:
-                        txt = f.read(1024)
+                        txt = f.read(4096)
                 except OSError:
                     continue
                 if "drm-client-id:" not in txt:
@@ -654,22 +694,30 @@ def _widget_worker_loop():
     while True:
         try:
             gpu_u, gpu_v, gpu_e, gpu_d = _read_gpu_stats()
-            cpu_t, gpu_t, gpu_p, gpu_f = _read_hwmon_sensors()
+            cpu_t, gpu_t, gpu_p, gpu_clk, nvme_t = _read_hwmon_sensors()
+            cpu_spd = _read_cpu_speed()
+            disk_pct, disk_free = _read_disk_detail()
             net_lbl, net_pct = _read_net_speed()
             ram_pct, ram_gb = _read_ram_detail()
+            cpu_info = f"{cpu_t} • {cpu_spd}" if cpu_spd else cpu_t
+            gpu_info = f"{gpu_t} • {gpu_p} • {gpu_clk}" if gpu_clk else f"{gpu_t} • {gpu_p}"
+            disk_info = f"{disk_free} • {nvme_t}" if nvme_t else disk_free
             _widget_cache["values"] = {
                 "clock": time.strftime("%H:%M"),
                 "date": time.strftime("%d/%m"),
                 "cpu": _read_cpu_percent(),
                 "cpu_temp": cpu_t,
+                "cpu_info": cpu_info,
                 "ram": ram_pct,
                 "ram_gb": ram_gb,
+                "disk_pct": disk_pct,
+                "disk_info": disk_info,
                 "volume": _read_volume(),
                 "media": _read_media(),
                 "gpu_usage": gpu_u,
                 "gpu_temp": gpu_t,
                 "gpu_power": gpu_p,
-                "gpu_info": f"{gpu_t} • {gpu_p}",
+                "gpu_info": gpu_info,
                 "gpu_vram": gpu_v,
                 "gpu_enc": gpu_e,
                 "gpu_dec": gpu_d,
