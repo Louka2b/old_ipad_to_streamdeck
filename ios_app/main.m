@@ -1012,7 +1012,7 @@ static float parseWidgetPercent(NSString *val) {
     [bgBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
     [_shutdownOverlay addSubview:bgBtn];
 
-    CGFloat cw = 420.0f, ch = 200.0f;
+    CGFloat cw = 480.0f, ch = 204.0f;
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(floorf((b.size.width - cw) / 2.0f), floorf((b.size.height - ch) / 2.0f), cw, ch)];
     card.backgroundColor = [UIColor colorWithRed:0.10f green:0.115f blue:0.15f alpha:1.0f];
     card.opaque = YES;
@@ -1021,41 +1021,51 @@ static float parseWidgetPercent(NSString *val) {
     card.layer.borderColor = [UIColor colorWithRed:0.85f green:0.22f blue:0.22f alpha:1.0f].CGColor;
     [_shutdownOverlay addSubview:card];
 
-    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 24, cw - 40, 34)];
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 22, cw - 40, 34)];
     title.backgroundColor = card.backgroundColor;
     title.opaque = YES;
     title.textAlignment = UITextAlignmentCenter;
     title.font = [UIFont boldSystemFontOfSize:24.0f];
     title.textColor = [UIColor whiteColor];
-    title.text = @"Eteindre le PC ?";
+    title.text = @"Alimentation du PC";
     [card addSubview:title];
     [title release];
 
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20, 62, cw - 40, 26)];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20, 60, cw - 40, 26)];
     sub.backgroundColor = card.backgroundColor;
     sub.opaque = YES;
     sub.textAlignment = UITextAlignmentCenter;
     sub.font = [UIFont systemFontOfSize:15.0f];
     sub.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
-    sub.text = @"Confirme pour arreter l'ordinateur maintenant.";
+    sub.text = @"Redemarrer ou eteindre l'ordinateur maintenant ?";
     [card addSubview:sub];
     [sub release];
 
     UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    cancelBtn.frame = CGRectMake(24, 122, 174, 52);
+    cancelBtn.frame = CGRectMake(20, 122, 136, 54);
     cancelBtn.backgroundColor = [UIColor colorWithRed:0.19f green:0.22f blue:0.29f alpha:1.0f];
     cancelBtn.layer.cornerRadius = 12.0f;
-    cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17.0f];
+    cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
     [cancelBtn setTitle:@"Annuler" forState:UIControlStateNormal];
     [cancelBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [cancelBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
     [card addSubview:cancelBtn];
 
+    UIButton *rebootBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    rebootBtn.frame = CGRectMake(172, 122, 136, 54);
+    rebootBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.47f blue:0.04f alpha:1.0f];
+    rebootBtn.layer.cornerRadius = 12.0f;
+    rebootBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
+    [rebootBtn setTitle:@"Redemarrer" forState:UIControlStateNormal];
+    [rebootBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [rebootBtn addTarget:self action:@selector(onConfirmReboot) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:rebootBtn];
+
     UIButton *okBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    okBtn.frame = CGRectMake(222, 122, 174, 52);
+    okBtn.frame = CGRectMake(324, 122, 136, 54);
     okBtn.backgroundColor = [UIColor colorWithRed:0.86f green:0.20f blue:0.20f alpha:1.0f];
     okBtn.layer.cornerRadius = 12.0f;
-    okBtn.titleLabel.font = [UIFont boldSystemFontOfSize:17.0f];
+    okBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
     [okBtn setTitle:@"Eteindre" forState:UIControlStateNormal];
     [okBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [okBtn addTarget:self action:@selector(onConfirmShutdown) forControlEvents:UIControlEventTouchUpInside];
@@ -1070,9 +1080,16 @@ static float parseWidgetPercent(NSString *val) {
     _shutdownOverlay.hidden = YES;
 }
 
+- (void)onConfirmReboot {
+    _shutdownOverlay.hidden = YES;
+    const char *cmd = "reboot";
+    [self sendFrameType:MSG_SHUTDOWN_CONFIRM payload:cmd length:6];
+}
+
 - (void)onConfirmShutdown {
     _shutdownOverlay.hidden = YES;
-    [self sendFrameType:MSG_SHUTDOWN_CONFIRM payload:NULL length:0];
+    const char *cmd = "shutdown";
+    [self sendFrameType:MSG_SHUTDOWN_CONFIRM payload:cmd length:8];
 }
 
 // Dynamically register bundled TTF fonts into CoreText at runtime (works 100% on iOS 5.1.1 without uicache!)

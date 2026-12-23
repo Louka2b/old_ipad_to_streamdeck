@@ -11,10 +11,15 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 import uuid
+
+IS_WINDOWS = (sys.platform == "win32")
+if IS_WINDOWS:
+    import win_backend
 
 try:
     from PIL import Image
@@ -22,8 +27,13 @@ try:
 except Exception:
     HAS_PIL = False
 
-DISCORD_SETTINGS_PATH = os.path.expanduser("~/.config/opendeck/settings/me.amankhanna.oadiscord.sdPlugin.json")
-CIDER_SETTINGS_PATH = os.path.expanduser("~/.config/opendeck/settings/sh.cider.streamdeck.sdPlugin.json")
+if IS_WINDOWS:
+    _OD_SETTINGS_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "opendeck", "settings")
+else:
+    _OD_SETTINGS_DIR = os.path.expanduser("~/.config/opendeck/settings")
+
+DISCORD_SETTINGS_PATH = os.path.join(_OD_SETTINGS_DIR, "me.amankhanna.oadiscord.sdPlugin.json")
+CIDER_SETTINGS_PATH = os.path.join(_OD_SETTINGS_DIR, "sh.cider.streamdeck.sdPlugin.json")
 
 
 # ---------------------------------------------------------------------------
@@ -222,6 +232,8 @@ class DiscordSoundboardMuter:
 
 
 def read_mixer_apps():
+    if IS_WINDOWS:
+        return win_backend.read_mixer_apps()
     apps = []
     if not shutil.which("pactl"):
         return apps
@@ -285,6 +297,9 @@ def read_mixer_apps():
 
 
 def set_app_volume(app_id, volume_pct, toggle_mute=False):
+    if IS_WINDOWS:
+        win_backend.set_app_volume(app_id, volume_pct, toggle_mute=toggle_mute)
+        return
     if not shutil.which("pactl"):
         return
     try:
@@ -360,6 +375,12 @@ class DiscordVoiceClient:
         self.saved_vols = {}
 
     def _find_ipc_path(self):
+        if IS_WINDOWS:
+            for i in range(10):
+                p = rf"\\.\pipe\discord-ipc-{i}"
+                if os.path.exists(p):
+                    return p
+            return None
         runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
         for p in (
             os.path.join(runtime, "discord-ipc-0"),
@@ -385,9 +406,23 @@ class DiscordVoiceClient:
 
     def _send(self, op, obj):
         b = json.dumps(obj).encode("utf-8")
-        self.sock.sendall(struct.pack("<II", op, len(b)) + b)
+        pkt = struct.pack("<II", op, len(b)) + b
+        if IS_WINDOWS:
+            self.sock.write(pkt)
+            self.sock.flush()
+        else:
+            self.sock.sendall(pkt)
 
     def _recv(self):
+        if IS_WINDOWS:
+            hdr = self.sock.read(8)
+            if not hdr or len(hdr) < 8:
+                raise ConnectionError("Discord IPC closed")
+            op, ln = struct.unpack("<II", hdr)
+            body = self.sock.read(ln)
+            if not body or len(body) < ln:
+                raise ConnectionError("Discord IPC body closed")
+            return op, json.loads(body.decode("utf-8", "replace"))
         hdr = b""
         while len(hdr) < 8:
             c = self.sock.recv(8 - len(hdr))
@@ -423,10 +458,13 @@ class DiscordVoiceClient:
         if not ipc or not cid or not tok:
             return False
         try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(2.5)
-            s.connect(ipc)
-            self.sock = s
+            if IS_WINDOWS:
+                self.sock = open(ipc, "r+b", buffering=0)
+            else:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(2.5)
+                s.connect(ipc)
+                self.sock = s
             self._send(0, {"v": 1, "client_id": cid})
             _, ready = self._recv()
             user = (ready.get("data") or {}).get("user") or {}

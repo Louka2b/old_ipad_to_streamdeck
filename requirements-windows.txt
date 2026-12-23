@@ -1,0 +1,9 @@
+pillow
+psutil
+pycaw
+comtypes
+monitorcontrol
+screen-brightness-control
+pywinpty
+pyaudiowpatch
+pyautogui

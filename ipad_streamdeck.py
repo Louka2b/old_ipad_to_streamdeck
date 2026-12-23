@@ -8,12 +8,10 @@ iPad 1 (iOS 5.1.1) Ultra-Customizable Stream Deck Server + Native OpenDeck Bridg
 """
 
 import base64
-import fcntl
 import io
 import json
 import mimetypes
 import os
-import pty
 import re
 import select
 import shutil
@@ -21,12 +19,19 @@ import socket
 import struct
 import subprocess
 import sys
-import termios
 import threading
 import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+IS_WINDOWS = (sys.platform == "win32")
+if not IS_WINDOWS:
+    import fcntl
+    import pty
+    import termios
+else:
+    import win_backend
 
 from web_ipad import IPAD_HTML
 from web_studio import STUDIO_HTML
@@ -253,6 +258,8 @@ CIDER_NP = CiderNowPlaying()
 
 
 def _read_cpu_speed():
+    if IS_WINDOWS:
+        return win_backend.read_cpu_speed()
     try:
         freqs = []
         base = "/sys/devices/system/cpu"
@@ -273,6 +280,8 @@ def _read_cpu_speed():
 
 
 def _read_disk_detail():
+    if IS_WINDOWS:
+        return win_backend.read_disk_detail()
     global _prev_disk
     busy_pct = "0%"
     rw_str = "0 Ko/s"
@@ -319,6 +328,8 @@ def _read_disk_detail():
 
 
 def _read_hwmon_sensors():
+    if IS_WINDOWS:
+        return win_backend.read_hwmon_sensors()
     cpu_temp = "--°C"
     gpu_temp = "--°C"
     gpu_power = "--W"
@@ -375,6 +386,8 @@ def _fmt_rate(bps_bytes):
 
 
 def _read_net_speed():
+    if IS_WINDOWS:
+        return win_backend.read_net_speed()
     global _prev_net
     try:
         rx_tot = 0
@@ -411,6 +424,8 @@ def _read_net_speed():
 
 
 def _read_ram_detail():
+    if IS_WINDOWS:
+        return win_backend.read_ram_detail()
     try:
         info = {}
         with open("/proc/meminfo", "r", encoding="utf-8") as f:
@@ -431,6 +446,8 @@ def _read_ram_detail():
 
 
 def _read_audio_sinks():
+    if IS_WINDOWS:
+        return win_backend.read_audio_sinks()
     if not shutil.which("pactl"):
         return []
     try:
@@ -475,6 +492,10 @@ def _read_audio_sinks():
 
 
 def _set_default_audio_sink(sink_name):
+    if IS_WINDOWS:
+        win_backend.set_default_audio_sink(sink_name)
+        _widget_cache["sinks"] = _read_audio_sinks()
+        return
     if not shutil.which("pactl") or not sink_name:
         return
     try:
@@ -576,6 +597,8 @@ def _read_drm_engine_ns():
 
 
 def _read_gpu_stats():
+    if IS_WINDOWS:
+        return win_backend.read_gpu_stats()
     global _prev_gpu_eng
     gpu_pct = "--%"
     vram_str = "--%"
@@ -618,6 +641,8 @@ def _read_gpu_stats():
 
 
 def _read_cpu_percent():
+    if IS_WINDOWS:
+        return win_backend.read_cpu_percent()
     global _prev_cpu
     try:
         with open("/proc/stat", "r", encoding="utf-8") as f:
@@ -670,6 +695,10 @@ def _is_sink_muted():
 
 
 def _toggle_all_audio_mute():
+    if IS_WINDOWS:
+        ok, msg = win_backend.toggle_all_audio_mute()
+        _widget_cache["values"]["volume"] = _read_volume()
+        return ok, msg
     if not shutil.which("pactl"):
         return False, "pactl introuvable"
     currently_muted = _is_sink_muted()
@@ -689,6 +718,8 @@ def _toggle_all_audio_mute():
 
 
 def _toggle_all_mic_mute():
+    if IS_WINDOWS:
+        return win_backend.toggle_all_mic_mute()
     if not shutil.which("pactl"):
         return False, "pactl introuvable"
     try:
@@ -707,6 +738,8 @@ def _toggle_all_mic_mute():
 
 
 def _read_volume():
+    if IS_WINDOWS:
+        return win_backend.read_volume()
     try:
         if shutil.which("pactl"):
             if _is_sink_muted():
@@ -818,6 +851,8 @@ def _run_single_action(action):
         keys = action.get("keys", "")
         if not keys:
             return False, "Aucune touche definie"
+        if IS_WINDOWS:
+            return win_backend.send_hotkey(keys)
         if shutil.which("xdotool"):
             subprocess.Popen(["xdotool", "key", "--clearmodifiers", keys],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -845,7 +880,10 @@ def _run_single_action(action):
         url = action.get("url", "")
         if not url:
             return False, "URL vide"
-        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if IS_WINDOWS:
+            os.startfile(url)
+        else:
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True, "URL ouverte"
 
     elif action_type == "webhook":
@@ -927,14 +965,18 @@ def install_opendeck_plugin():
         return False, "Dossier plugin introuvable: " + PLUGIN_SRC_DIR
     home = os.path.expanduser("~")
     targets = []
-    native_cfg = os.path.join(home, ".config", "opendeck")
-    flatpak_cfg = os.path.join(home, ".var", "app", "me.amankhanna.opendeck", "config", "opendeck")
-    if os.path.isdir(native_cfg) or shutil.which("opendeck"):
-        targets.append(os.path.join(native_cfg, "plugins"))
-    if os.path.isdir(flatpak_cfg) or (shutil.which("flatpak") and subprocess.run(["flatpak", "info", "me.amankhanna.opendeck"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0):
-        targets.append(os.path.join(flatpak_cfg, "plugins"))
-    if not targets:
-        targets.append(os.path.join(native_cfg, "plugins"))
+    if IS_WINDOWS:
+        appdata = os.environ.get("APPDATA", os.path.join(home, "AppData", "Roaming"))
+        targets.append(os.path.join(appdata, "opendeck", "plugins"))
+    else:
+        native_cfg = os.path.join(home, ".config", "opendeck")
+        flatpak_cfg = os.path.join(home, ".var", "app", "me.amankhanna.opendeck", "config", "opendeck")
+        if os.path.isdir(native_cfg) or shutil.which("opendeck"):
+            targets.append(os.path.join(native_cfg, "plugins"))
+        if os.path.isdir(flatpak_cfg) or (shutil.which("flatpak") and subprocess.run(["flatpak", "info", "me.amankhanna.opendeck"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0):
+            targets.append(os.path.join(flatpak_cfg, "plugins"))
+        if not targets:
+            targets.append(os.path.join(native_cfg, "plugins"))
 
     installed = []
     for tdir in targets:
@@ -1229,6 +1271,10 @@ def _monitor_worker_loop():
                 _monitor_cond.wait()
             items = list(_monitor_pending.items())
             _monitor_pending.clear()
+        if IS_WINDOWS:
+            for (bus, vcp), val in items:
+                win_backend.apply_monitor_vcp(bus, vcp, val)
+            continue
         if not shutil.which("ddcutil"):
             continue
         for (bus, vcp), val in items:
@@ -1313,6 +1359,9 @@ def _init_usb_bridge():
             pass
 
     def _on_volume(delta):
+        if IS_WINDOWS:
+            _widget_cache["values"]["volume"] = win_backend.change_volume_delta(delta)
+            return
         if not shutil.which("pactl"):
             return
         if delta == 0:
@@ -1330,6 +1379,9 @@ def _init_usb_bridge():
             _widget_cache["values"]["volume"] = _read_volume()
 
     def _on_volume_set(pct):
+        if IS_WINDOWS:
+            _widget_cache["values"]["volume"] = win_backend.set_volume_pct(pct)
+            return
         if not shutil.which("pactl"):
             return
         v = max(0, min(100, int(pct)))
@@ -1394,9 +1446,13 @@ def _init_usb_bridge():
                     USB_BRIDGE.push_artwork(new_art)
         threading.Thread(target=_run, daemon=True).start()
 
-    def _on_shutdown_confirm():
+    def _on_shutdown_confirm(action="shutdown"):
         def _run():
-            subprocess.run(["systemctl", "poweroff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if IS_WINDOWS:
+                win_backend.system_power(action)
+            else:
+                cmd = "reboot" if action == "reboot" else "poweroff"
+                subprocess.run(["systemctl", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=_run, daemon=True).start()
 
     # Interactive PC bash/fish PTY with real 28x96 xterm-256color + TrueColor VT100 screen buffer
@@ -1620,6 +1676,28 @@ def _init_usb_bridge():
             return "\x0c" + "\n".join(all_lines)
 
         def _ensure_started(self):
+            if IS_WINDOWS:
+                if getattr(self, "win_pty", None) is not None and self.win_pty.isalive():
+                    return
+                try:
+                    from winpty import PtyProcess
+                    shell = shutil.which("pwsh") or shutil.which("powershell") or "cmd.exe"
+                    self.win_pty = PtyProcess.spawn(shell, dimensions=(self.ROWS, self.COLS))
+                    threading.Thread(target=self._win_read_loop, args=(self.win_pty,), daemon=True).start()
+                    return
+                except Exception:
+                    self.win_pty = None
+                if self.proc is not None and self.proc.poll() is None:
+                    return
+                shell = shutil.which("powershell") or "cmd.exe"
+                self.proc = subprocess.Popen(
+                    [shell],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    cwd=os.path.expanduser("~"),
+                    creationflags=0x08000000,
+                )
+                threading.Thread(target=self._win_pipe_read_loop, args=(self.proc,), daemon=True).start()
+                return
             if self.proc is not None and self.proc.poll() is None and self.master_fd is not None:
                 return
             if self.master_fd is not None:
@@ -1677,6 +1755,41 @@ def _init_usb_bridge():
                 except Exception as e:
                     print("[TERM ERR]", e, flush=True)
 
+        def _win_read_loop(self, p):
+            last_push = 0.0
+            while p.isalive():
+                try:
+                    chunk = p.read(4096)
+                    if not chunk:
+                        break
+                    with self.lock:
+                        self._feed(chunk)
+                        now = time.monotonic()
+                        screen = None
+                        if self._dirty and (now - last_push >= 0.04):
+                            self._dirty = False
+                            last_push = now
+                            screen = self._render_screen()
+                    if screen and USB_BRIDGE is not None:
+                        USB_BRIDGE.push_term_out(screen.encode("utf-8"))
+                except Exception:
+                    break
+
+        def _win_pipe_read_loop(self, proc):
+            while True:
+                try:
+                    chunk = proc.stdout.read(1024)
+                    if not chunk:
+                        break
+                    with self.lock:
+                        self._feed(chunk.decode("utf-8", "replace"))
+                        self._dirty = False
+                        screen = self._render_screen()
+                    if screen and USB_BRIDGE is not None:
+                        USB_BRIDGE.push_term_out(screen.encode("utf-8"))
+                except Exception:
+                    break
+
         def write(self, data_bytes):
             with self.lock:
                 self._ensure_started()
@@ -1690,9 +1803,23 @@ def _init_usb_bridge():
                         self.grid = [[(" ", self.DEF_FG)] * self.COLS for _ in range(self.ROWS)]
                         self.r = 0
                         self.c = 0
-                        os.write(self.master_fd, b"\n")
+                        if IS_WINDOWS:
+                            if getattr(self, "win_pty", None) is not None and self.win_pty.isalive():
+                                self.win_pty.write("\r\n")
+                            elif self.proc and self.proc.stdin:
+                                self.proc.stdin.write(b"\r\n")
+                                self.proc.stdin.flush()
+                        else:
+                            os.write(self.master_fd, b"\n")
                         return
-                    os.write(self.master_fd, data_bytes)
+                    if IS_WINDOWS:
+                        if getattr(self, "win_pty", None) is not None and self.win_pty.isalive():
+                            self.win_pty.write(data_bytes.decode("utf-8", "replace"))
+                        elif self.proc and self.proc.stdin:
+                            self.proc.stdin.write(data_bytes)
+                            self.proc.stdin.flush()
+                    else:
+                        os.write(self.master_fd, data_bytes)
                 except OSError:
                     self.proc = None
 
@@ -1727,7 +1854,10 @@ def _init_usb_bridge():
 
 
 def _ipad_audio_streamer_loop():
-    """Streams live 44.1kHz 16-bit stereo PCM from PipeWire 'ipad_speaker.monitor' to iPad when active."""
+    """Streams live 44.1kHz 16-bit stereo PCM to iPad 1 speakers (PipeWire on Linux / WASAPI Loopback on Windows)."""
+    if IS_WINDOWS:
+        win_backend.ipad_audio_streamer_loop(lambda: USB_BRIDGE)
+        return
     proc = None
     pending = b""
     while True:
@@ -1809,7 +1939,7 @@ def main():
     ip = get_lan_ip()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), StreamDeckHandler)
     print("======================================================")
-    print("  iPad Stream Deck Studio + OpenDeck pret sur Linux !")
+    print("  iPad Stream Deck Studio + OpenDeck pret sur %s !" % ("Windows" if IS_WINDOWS else "Linux"))
     print("  -> Sur ton iPad  : http://%s:%d" % (ip, PORT))
     print("  -> Studio PC     : http://127.0.0.1:%d/studio" % PORT)
     print("  -> Config        : %s" % CONFIG_PATH)

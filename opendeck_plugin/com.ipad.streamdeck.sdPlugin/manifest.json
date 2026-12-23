@@ -8,8 +8,12 @@
   "OS": [
     {
       "Platform": "linux"
+    },
+    {
+      "Platform": "windows"
     }
   ],
   "CodePathLin": "run.sh",
+  "CodePathWin": "run.bat",
   "DeviceNamespace": "ip"
 }

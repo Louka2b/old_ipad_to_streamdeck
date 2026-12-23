@@ -10,10 +10,13 @@ import os
 import plistlib
 import socket
 import struct
+import sys
 import threading
 import time
 
+IS_WINDOWS = (sys.platform == "win32")
 USBMUXD_PATH = "/var/run/usbmuxd"
+USBMUXD_WIN_ADDR = ("127.0.0.1", 27015)
 IPAD_USB_PORT = 8766
 WIFI_IP_FILE = os.path.expanduser("~/.config/ipad-streamdeck/wifi_ip")
 
@@ -85,13 +88,26 @@ def _usbmux_recv(sock):
     return plistlib.loads(body)
 
 
-def usbmux_list_devices():
+def _usbmux_open(timeout=3.0):
+    if IS_WINDOWS:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        s.connect(USBMUXD_WIN_ADDR)
+        return s
     if not os.path.exists(USBMUXD_PATH):
-        return []
+        raise FileNotFoundError(USBMUXD_PATH)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(3.0)
+    s.settimeout(timeout)
+    s.connect(USBMUXD_PATH)
+    return s
+
+
+def usbmux_list_devices():
     try:
-        s.connect(USBMUXD_PATH)
+        s = _usbmux_open(timeout=3.0)
+    except Exception:
+        return []
+    try:
         _usbmux_send(s, {
             "MessageType": "ListDevices",
             "ClientVersionString": "ipad-streamdeck",
@@ -104,9 +120,7 @@ def usbmux_list_devices():
 
 
 def usbmux_connect(device_id, port):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(4.0)
-    s.connect(USBMUXD_PATH)
+    s = _usbmux_open(timeout=4.0)
     # usbmuxd expects port in network byte order (htons)
     port_nbo = socket.htons(port)
     _usbmux_send(s, {
@@ -327,8 +341,9 @@ class USBDeckBridge:
                         if mute_flag == 1:
                             self.push_widgets()
                 elif msg_type == MSG_SHUTDOWN_CONFIRM:
+                    action = payload.decode("utf-8", "ignore").strip() or "shutdown"
                     if "on_shutdown_confirm" in self.cb:
-                        self.cb["on_shutdown_confirm"]()
+                        self.cb["on_shutdown_confirm"](action)
                 elif msg_type == MSG_TERM_IN and len(payload) > 0:
                     if "on_term_in" in self.cb:
                         self.cb["on_term_in"](payload)
