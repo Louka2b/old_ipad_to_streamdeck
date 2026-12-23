@@ -351,6 +351,14 @@ class OpenDeckBridge:
                             })
                         elif etype == "rerenderImages":
                             self.send_ws({"event": "rerenderImages", "payload": self.device_id})
+                        elif etype == "switchProfile":
+                            prof = ev.get("profile") or "Default"
+                            self.send_ws({
+                                "event": "switchToProfile",
+                                "context": self.plugin_uuid,
+                                "device": self.device_id,
+                                "payload": {"profile": prof},
+                            })
                         elif etype == "refreshObsProfile":
                             # Force obs-tools willAppear on all OBS keys once OBS WebSocket comes online
                             try:

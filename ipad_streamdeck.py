@@ -1913,7 +1913,10 @@ def _init_usb_bridge():
 
     def _on_usb_connected():
         if OPENDECK.is_connected():
-            OPENDECK.push_event({"event": "rerenderImages"})
+            OPENDECK.current_profile = "Default"
+            OPENDECK.push_event({"event": "switchProfile", "profile": "Default"})
+            if not OPENDECK.images_raw:
+                OPENDECK.push_event({"event": "rerenderImages"})
 
     def _on_usb_need_wake():
         def _wake():

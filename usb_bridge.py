@@ -404,7 +404,7 @@ class USBDeckBridge:
             art = self.cb["get_artwork_bytes"]()
             if art:
                 self.push_artwork(art)
-        if not imgs and "on_usb_connected" in self.cb:
+        if "on_usb_connected" in self.cb:
             self.cb["on_usb_connected"]()
 
     def _recv_exact(self, sock, n):
