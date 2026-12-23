@@ -1423,8 +1423,8 @@ def _init_usb_bridge():
         return f"{v:02X}{v:02X}{v:02X}"
 
     class _PCTerminal:
-        ROWS = 34
-        COLS = 120
+        ROWS = 38
+        COLS = 140
         DEF_FG = "E6EDF3"
 
         def __init__(self):

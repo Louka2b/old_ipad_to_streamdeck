@@ -215,7 +215,7 @@ static void aqPushPCM(const void *data, uint32_t len) {
         self.opaque = YES;
         self.userInteractionEnabled = NO;
         _font = [font retain];
-        _lineH = 10.0f;
+        _lineH = 15.5f;
         _defaultColor = [[UIColor colorWithRed:0.902f green:0.929f blue:0.953f alpha:1.0f] retain];
         _lines = [[NSArray alloc] init];
     }
@@ -266,8 +266,8 @@ static inline int hexNibble(unichar c) {
         NSString *line = [_lines objectAtIndex:r];
         NSUInteger len = [line length];
         if (len == 0) continue;
-        CGFloat y = 6.0f + r * _lineH;
-        CGFloat x = 4.0f;
+        CGFloat y = 4.0f + r * _lineH;
+        CGFloat x = 2.0f;
         UIColor *curCol = _defaultColor;
         NSUInteger pos = 0;
 
@@ -1198,16 +1198,16 @@ static void registerBundledFontsOnce(void) {
 
     // Output console area with native 60 FPS CoreGraphics ANSI-color canvas (zero WebKit lag!)
     CGFloat barH = 92.0f; // 36px quick pills + 56px command input
-    UIFont *termFont = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:7.5f]
-        ?: [UIFont fontWithName:@"Courier" size:7.5f];
+    UIFont *termFont = [UIFont fontWithName:@"JetBrainsMonoNLNFM-Regular" size:11.5f]
+        ?: [UIFont fontWithName:@"Courier" size:11.5f];
 
-    _termScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 52, w - 24, h - 52 - barH)];
+    _termScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(4, 50, w - 8, h - 50 - barH)];
     _termScroll.backgroundColor = termBg;
     _termScroll.opaque = YES;
     [_termOverlay addSubview:_termScroll];
     [_termScroll release];
 
-    _termCanvas = [[TerminalCanvasView alloc] initWithFrame:CGRectMake(0, 0, w - 24, h - 52 - barH)
+    _termCanvas = [[TerminalCanvasView alloc] initWithFrame:CGRectMake(0, 0, w - 8, h - 50 - barH)
                                                        font:termFont
                                                     bgColor:termBg];
     [_termScroll addSubview:_termCanvas];
@@ -1418,7 +1418,7 @@ static void registerBundledFontsOnce(void) {
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                      animations:^{
         _termInputBar.frame = CGRectMake(0, barY, w, barH);
-        _termScroll.frame = CGRectMake(12, 52, w - 24, barY - 54.0f);
+        _termScroll.frame = CGRectMake(4, 50, w - 8, barY - 52.0f);
     } completion:^(BOOL finished) {
         [self scrollTermToBottomFast];
     }];
@@ -1437,7 +1437,7 @@ static void registerBundledFontsOnce(void) {
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                      animations:^{
         _termInputBar.frame = CGRectMake(0, h - barH, w, barH);
-        _termScroll.frame = CGRectMake(12, 52, w - 24, h - 52.0f - barH);
+        _termScroll.frame = CGRectMake(4, 50, w - 8, h - 50.0f - barH);
     } completion:nil];
 }
 
