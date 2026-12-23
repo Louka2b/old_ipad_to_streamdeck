@@ -940,16 +940,27 @@ def run_automation(trigger_name, force=False):
     if not actions:
         return True, f"No actions configured for {trigger_name}", []
 
-    results = []
-    def _exec(act):
-        ok, msg = control_device(act.get("device_id", ""), act.get("action", "on"), act.get("value"))
-        return {"device_id": act.get("device_id", ""), "action": act.get("action", ""), "ok": ok, "message": msg}
+    # Run different devices in parallel, but actions for the SAME device sequentially
+    # (e.g. Color + Brightness on the same Govee light) so neither gets dropped!
+    by_dev = {}
+    for a in actions:
+        by_dev.setdefault(a.get("device_id", ""), []).append(a)
 
-    with ThreadPoolExecutor(max_workers=min(6, len(actions))) as ex:
-        futs = [ex.submit(_exec, a) for a in actions]
+    results = []
+    def _exec_dev(dev_acts):
+        out = []
+        for idx, act in enumerate(dev_acts):
+            if idx > 0:
+                time.sleep(0.12)
+            ok, msg = control_device(act.get("device_id", ""), act.get("action", "on"), act.get("value"))
+            out.append({"device_id": act.get("device_id", ""), "action": act.get("action", ""), "ok": ok, "message": msg})
+        return out
+
+    with ThreadPoolExecutor(max_workers=min(6, max(1, len(by_dev)))) as ex:
+        futs = [ex.submit(_exec_dev, d_acts) for d_acts in by_dev.values()]
         for fut in futs:
             try:
-                results.append(fut.result(timeout=8))
+                results.extend(fut.result(timeout=10))
             except Exception as e:
                 results.append({"ok": False, "message": str(e)})
     all_ok = all(r.get("ok") for r in results)

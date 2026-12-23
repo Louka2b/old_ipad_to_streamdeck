@@ -567,6 +567,191 @@ static float parseWidgetPercent(NSString *val) {
 // ---------------------------------------------------------------------------
 // Main ViewController
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 60 FPS Pre-Rendered HSV Color Wheel (Apple A4 friendly, zero per-frame pixel loop)
+// ---------------------------------------------------------------------------
+static UIImage *gCachedColorWheelImg = nil;
+
+static UIImage *sharedColorWheelImage(int dim) {
+    if (gCachedColorWheelImg) return gCachedColorWheelImg;
+    size_t rowBytes = (size_t)dim * 4;
+    uint8_t *px = (uint8_t *)calloc((size_t)dim * (size_t)dim, 4);
+    if (!px) return nil;
+    float cx = (dim - 1) * 0.5f;
+    float cy = (dim - 1) * 0.5f;
+    float rad = dim * 0.5f - 1.5f;
+    for (int y = 0; y < dim; y++) {
+        float dy = (float)y - cy;
+        for (int x = 0; x < dim; x++) {
+            float dx = (float)x - cx;
+            float dist = sqrtf(dx * dx + dy * dy);
+            uint8_t *p = px + (size_t)y * rowBytes + (size_t)x * 4;
+            if (dist > rad + 1.0f) {
+                p[0] = 27; p[1] = 32; p[2] = 45; p[3] = 255; // opaque rowBg
+                continue;
+            }
+            float sat = dist / rad;
+            if (sat > 1.0f) sat = 1.0f;
+            float ang = atan2f(dy, dx);
+            if (ang < 0.0f) ang += 6.2831853f;
+            float h6 = (ang / 6.2831853f) * 6.0f;
+            int sector = (int)h6;
+            float f = h6 - (float)sector;
+            float q = 1.0f - sat * f;
+            float t = 1.0f - sat * (1.0f - f);
+            float m = 1.0f - sat;
+            float r = 1.0f, g = 1.0f, b = 1.0f;
+            switch (sector % 6) {
+                case 0: r = 1.0f; g = t; b = m; break;
+                case 1: r = q; g = 1.0f; b = m; break;
+                case 2: r = m; g = 1.0f; b = t; break;
+                case 3: r = m; g = q; b = 1.0f; break;
+                case 4: r = t; g = m; b = 1.0f; break;
+                default: r = 1.0f; g = m; b = q; break;
+            }
+            if (dist > rad) {
+                float a = 1.0f - (dist - rad);
+                if (a < 0.0f) a = 0.0f;
+                r = r * a + (27.0f / 255.0f) * (1.0f - a);
+                g = g * a + (32.0f / 255.0f) * (1.0f - a);
+                b = b * a + (45.0f / 255.0f) * (1.0f - a);
+            }
+            p[0] = (uint8_t)(r * 255.0f + 0.5f);
+            p[1] = (uint8_t)(g * 255.0f + 0.5f);
+            p[2] = (uint8_t)(b * 255.0f + 0.5f);
+            p[3] = 255;
+        }
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, dim, dim, 8, rowBytes, cs, kCGImageAlphaPremultipliedLast);
+    CGImageRef cg = CGBitmapContextCreateImage(ctx);
+    gCachedColorWheelImg = [[UIImage imageWithCGImage:cg] retain];
+    CGImageRelease(cg);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    free(px);
+    return gCachedColorWheelImg;
+}
+
+@interface ColorWheelView : UIView {
+    UIImageView *_wheelIV;
+    UIView *_thumb;
+    NSString *_deviceId;
+    UIView *_swatchView;
+    UILabel *_hexLabel;
+    UIScrollView *_parentScroll;
+    id _target;
+    SEL _action;
+    NSString *_selectedHex;
+}
+@property (nonatomic, copy) NSString *deviceId;
+@property (nonatomic, assign) UIView *swatchView;
+@property (nonatomic, assign) UILabel *hexLabel;
+@property (nonatomic, assign) UIScrollView *parentScroll;
+@property (nonatomic, assign) id target;
+@property (nonatomic, assign) SEL action;
+@property (nonatomic, readonly) NSString *selectedHex;
+@end
+
+@implementation ColorWheelView
+@synthesize deviceId = _deviceId, swatchView = _swatchView, hexLabel = _hexLabel, parentScroll = _parentScroll, target = _target, action = _action, selectedHex = _selectedHex;
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.opaque = YES;
+        self.backgroundColor = [UIColor colorWithRed:0.105f green:0.125f blue:0.175f alpha:1.0f];
+        _selectedHex = [@"#4FC3F7" retain];
+        _wheelIV = [[UIImageView alloc] initWithFrame:self.bounds];
+        _wheelIV.image = sharedColorWheelImage(160);
+        _wheelIV.opaque = YES;
+        [self addSubview:_wheelIV];
+        [_wheelIV release];
+
+        _thumb = [[UIView alloc] initWithFrame:CGRectMake(frame.size.width * 0.5f - 9.0f, frame.size.height * 0.5f - 9.0f, 18.0f, 18.0f)];
+        _thumb.backgroundColor = [UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f];
+        _thumb.layer.cornerRadius = 9.0f;
+        _thumb.layer.borderWidth = 2.5f;
+        _thumb.layer.borderColor = [UIColor whiteColor].CGColor;
+        _thumb.userInteractionEnabled = NO;
+        [self addSubview:_thumb];
+        [_thumb release];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_deviceId release];
+    [_selectedHex release];
+    [super dealloc];
+}
+
+- (void)pickAtPoint:(CGPoint)pt {
+    CGFloat cx = self.bounds.size.width * 0.5f;
+    CGFloat cy = self.bounds.size.height * 0.5f;
+    CGFloat rad = MIN(cx, cy) - 3.0f;
+    CGFloat dx = pt.x - cx;
+    CGFloat dy = pt.y - cy;
+    CGFloat dist = sqrtf((float)(dx * dx + dy * dy));
+    if (dist > rad && dist > 0.001f) {
+        dx = dx * (rad / dist);
+        dy = dy * (rad / dist);
+        dist = rad;
+    }
+    _thumb.center = CGPointMake(cx + dx, cy + dy);
+
+    float sat = (rad > 0.0f) ? (float)(dist / rad) : 0.0f;
+    if (sat > 1.0f) sat = 1.0f;
+    float ang = atan2f((float)dy, (float)dx);
+    if (ang < 0.0f) ang += 6.2831853f;
+    float h6 = (ang / 6.2831853f) * 6.0f;
+    int sector = (int)h6;
+    float f = h6 - (float)sector;
+    float q = 1.0f - sat * f;
+    float t = 1.0f - sat * (1.0f - f);
+    float m = 1.0f - sat;
+    float r = 1.0f, g = 1.0f, b = 1.0f;
+    switch (sector % 6) {
+        case 0: r = 1.0f; g = t; b = m; break;
+        case 1: r = q; g = 1.0f; b = m; break;
+        case 2: r = m; g = 1.0f; b = t; break;
+        case 3: r = m; g = q; b = 1.0f; break;
+        case 4: r = t; g = m; b = 1.0f; break;
+        default: r = 1.0f; g = m; b = q; break;
+    }
+    int ri = (int)(r * 255.0f + 0.5f);
+    int gi = (int)(g * 255.0f + 0.5f);
+    int bi = (int)(b * 255.0f + 0.5f);
+    UIColor *col = [UIColor colorWithRed:r green:g blue:b alpha:1.0f];
+    _thumb.backgroundColor = col;
+    if (_swatchView) _swatchView.backgroundColor = col;
+    [_selectedHex release];
+    _selectedHex = [[NSString alloc] initWithFormat:@"#%02X%02X%02X", ri, gi, bi];
+    if (_hexLabel) _hexLabel.text = _selectedHex;
+}
+
+- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+    if (_parentScroll) _parentScroll.scrollEnabled = NO;
+    [self pickAtPoint:[[touches anyObject] locationInView:self]];
+}
+
+- (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+    [self pickAtPoint:[[touches anyObject] locationInView:self]];
+}
+
+- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+    [self pickAtPoint:[[touches anyObject] locationInView:self]];
+    if (_parentScroll) _parentScroll.scrollEnabled = YES;
+    if (_target && _action && [_target respondsToSelector:_action]) {
+        [_target performSelector:_action withObject:self];
+    }
+}
+
+- (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
+    if (_parentScroll) _parentScroll.scrollEnabled = YES;
+}
+@end
+
 @interface DeckViewController : UIViewController <UITextFieldDelegate> {
     UIView *_topHeader;
     UIView *_battFill;
@@ -2778,6 +2963,14 @@ static void registerBundledFontsOnce(void) {
     }
 }
 
+- (void)onSmartHomeWheelPicked:(ColorWheelView *)wheel {
+    if (!wheel || !wheel.deviceId || !wheel.selectedHex) return;
+    [self sendSmartHomeDict:[NSDictionary dictionaryWithObjectsAndKeys:
+        wheel.deviceId, @"device_id",
+        @"color", @"action",
+        wheel.selectedHex, @"value", nil]];
+}
+
 - (void)onSmartHomeBtn:(UIButton *)sender {
     NSInteger idx = sender.tag;
     if (_smartHomeCmds && idx >= 0 && idx < (NSInteger)[_smartHomeCmds count]) {
@@ -2820,8 +3013,9 @@ static void registerBundledFontsOnce(void) {
         NSString *name = [d objectForKey:@"name"] ?: @"Device";
         NSString *brand = [d objectForKey:@"brand"] ?: @"";
         BOOL isGovee = [brand isEqualToString:@"govee"];
+        BOOL hasColor = isGovee || [[d objectForKey:@"has_color"] boolValue];
         BOOL hasBright = isGovee || [[d objectForKey:@"has_brightness"] boolValue];
-        CGFloat rowH = isGovee ? 136.0f : (hasBright ? 98.0f : 58.0f);
+        CGFloat rowH = hasColor ? 186.0f : (hasBright ? 98.0f : 58.0f);
 
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, lw, rowH - 8.0f)];
         row.backgroundColor = rowBg;
@@ -2860,37 +3054,40 @@ static void registerBundledFontsOnce(void) {
         [offB addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
         [row addSubview:offB];
 
-        if (isGovee) {
-            CGFloat bx = 14.0f;
-            NSInteger blueTag = (NSInteger)[_smartHomeCmds count];
-            [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"color", @"action", @"#4FC3F7", @"value", nil]];
-            UIButton *bBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-            bBtn.frame = CGRectMake(bx, 48, 108, 30);
-            bBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.55f blue:0.82f alpha:1.0f];
-            bBtn.layer.cornerRadius = 7.0f;
-            bBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
-            [bBtn setTitle:@"Light Blue" forState:UIControlStateNormal];
-            bBtn.tag = blueTag;
-            [bBtn addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
-            [row addSubview:bBtn];
-            bx += 116.0f;
+        if (hasColor) {
+            ColorWheelView *wheel = [[ColorWheelView alloc] initWithFrame:CGRectMake(14, 44, 128, 128)];
+            wheel.deviceId = did;
+            wheel.parentScroll = _smartHomeList;
+            wheel.target = self;
+            wheel.action = @selector(onSmartHomeWheelPicked:);
 
-            NSInteger wTag = (NSInteger)[_smartHomeCmds count];
-            [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"color", @"action", @"#FFFFFF", @"value", nil]];
-            UIButton *wBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-            wBtn.frame = CGRectMake(bx, 48, 80, 30);
-            wBtn.backgroundColor = [UIColor colorWithRed:0.25f green:0.28f blue:0.35f alpha:1.0f];
-            wBtn.layer.cornerRadius = 7.0f;
-            wBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
-            [wBtn setTitle:@"White" forState:UIControlStateNormal];
-            wBtn.tag = wTag;
-            [wBtn addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
-            [row addSubview:wBtn];
-            bx += 88.0f;
+            UIView *sw = [[UIView alloc] initWithFrame:CGRectMake(158, 48, 28, 28)];
+            sw.backgroundColor = [UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f];
+            sw.layer.cornerRadius = 14.0f;
+            sw.layer.borderWidth = 1.5f;
+            sw.layer.borderColor = [UIColor whiteColor].CGColor;
+            [row addSubview:sw];
+            wheel.swatchView = sw;
+            [sw release];
 
+            UILabel *hl = [[UILabel alloc] initWithFrame:CGRectMake(194, 51, 96, 22)];
+            hl.backgroundColor = rowBg;
+            hl.opaque = YES;
+            hl.font = [UIFont boldSystemFontOfSize:13.5f];
+            hl.textColor = [UIColor colorWithRed:0.78f green:0.84f blue:0.94f alpha:1.0f];
+            hl.text = @"#4FC3F7";
+            [row addSubview:hl];
+            wheel.hexLabel = hl;
+            [hl release];
+
+            [row addSubview:wheel];
+            [wheel release];
+
+            // Snapshots / Ambilight buttons to the right of the color wheel
+            CGFloat sx = 158.0f;
             NSArray *snaps = [d objectForKey:@"snapshots"];
             if ([snaps isKindOfClass:[NSArray class]]) {
-                for (NSInteger si = 0; si < (NSInteger)[snaps count] && si < 3 && bx + 115.0f < lw; si++) {
+                for (NSInteger si = 0; si < (NSInteger)[snaps count] && si < 3 && sx + 115.0f < lw; si++) {
                     NSDictionary *sn = [snaps objectAtIndex:si];
                     id sval = [sn objectForKey:@"value"];
                     NSString *sname = [sn objectForKey:@"name"] ?: @"Snapshot";
@@ -2898,23 +3095,24 @@ static void registerBundledFontsOnce(void) {
                         NSInteger sTag = (NSInteger)[_smartHomeCmds count];
                         [_smartHomeCmds addObject:[NSDictionary dictionaryWithObjectsAndKeys:did, @"device_id", @"snapshot", @"action", sval, @"value", nil]];
                         UIButton *sBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-                        sBtn.frame = CGRectMake(bx, 48, 124, 30);
+                        sBtn.frame = CGRectMake(sx, 86, 132, 32);
                         sBtn.backgroundColor = [UIColor colorWithRed:0.42f green:0.24f blue:0.66f alpha:1.0f];
-                        sBtn.layer.cornerRadius = 7.0f;
-                        sBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+                        sBtn.layer.cornerRadius = 8.0f;
+                        sBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
                         [sBtn setTitle:sname forState:UIControlStateNormal];
                         sBtn.tag = sTag;
                         [sBtn addTarget:self action:@selector(onSmartHomeBtn:) forControlEvents:UIControlEventTouchDown];
                         [row addSubview:sBtn];
-                        bx += 132.0f;
+                        sx += 140.0f;
                     }
                 }
             }
         }
 
         if (hasBright) {
-            CGFloat sy = isGovee ? 88.0f : 50.0f;
-            UILabel *bl = [[UILabel alloc] initWithFrame:CGRectMake(14, sy + 4, 82, 22)];
+            CGFloat bx = hasColor ? 158.0f : 14.0f;
+            CGFloat sy = hasColor ? 132.0f : 50.0f;
+            UILabel *bl = [[UILabel alloc] initWithFrame:CGRectMake(bx, sy + 4, 76, 22)];
             bl.backgroundColor = rowBg;
             bl.opaque = YES;
             bl.font = [UIFont boldSystemFontOfSize:12.5f];
@@ -2926,7 +3124,7 @@ static void registerBundledFontsOnce(void) {
             NSInteger bIdx = (NSInteger)[_smartHomeBrightDevIds count];
             [_smartHomeBrightDevIds addObject:did];
 
-            UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(100, sy, lw - 166, 30)];
+            UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(bx + 80, sy, lw - (bx + 80) - 62, 30)];
             sl.minimumValue = 1.0f;
             sl.maximumValue = 100.0f;
             sl.value = 100.0f;
@@ -2940,7 +3138,7 @@ static void registerBundledFontsOnce(void) {
             [row addSubview:sl];
             [sl release];
 
-            UILabel *vl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 58, sy + 4, 46, 22)];
+            UILabel *vl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 56, sy + 4, 44, 22)];
             vl.backgroundColor = rowBg;
             vl.opaque = YES;
             vl.textAlignment = NSTextAlignmentRight;
