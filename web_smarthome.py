@@ -108,6 +108,25 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
   }
   .toast.show { opacity: 1; }
   .switch-lbl { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); cursor: pointer; margin: 0; }
+  .qr-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,.72); display: none;
+    align-items: center; justify-content: center; z-index: 100; padding: 16px;
+  }
+  .qr-backdrop.open { display: flex; }
+  .qr-modal {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 20px;
+    padding: 24px; max-width: 340px; width: 100%; text-align: center;
+    box-shadow: 0 20px 60px rgba(0,0,0,.6);
+  }
+  .qr-box {
+    background: #fff; border-radius: 14px; padding: 12px; display: inline-block; margin: 14px 0;
+  }
+  .qr-box img { width: 210px; height: 210px; display: block; }
+  .qr-url {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+    color: var(--cyan); background: var(--bg); border: 1px solid var(--border);
+    border-radius: 9px; padding: 8px 10px; word-break: break-all; margin-bottom: 14px;
+  }
 </style>
 </head>
 <body>
@@ -117,7 +136,10 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
       <h1>Smart Home Sync</h1>
       <span class="badge">Govee + Meross + Google Home + iPad</span>
     </div>
-    <a class="nav-link" href="/">← StreamDeck Studio</a>
+    <div class="row">
+      <button class="btn btn-ghost" onclick="openQR()">📱 Mobile QR</button>
+      <a class="nav-link" href="/">← StreamDeck Studio</a>
+    </div>
   </header>
 
   <div class="grid-2">
@@ -234,6 +256,19 @@ SMARTHOME_HTML = r"""<!DOCTYPE html>
         <button class="btn btn-ghost btn-sm" onclick="addAction('on_shutdown')">+ Add Action</button>
         <button class="btn btn-red btn-sm" onclick="testAuto('on_shutdown')">Test Shutdown Now</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<div id="qrBackdrop" class="qr-backdrop" onclick="if(event.target===this)closeQR()">
+  <div class="qr-modal">
+    <h2 style="font-size:17px;margin-bottom:4px;">Connect on Mobile</h2>
+    <p class="sub" style="margin-bottom:0;">Scan this QR code with your phone on the same Wi-Fi</p>
+    <div class="qr-box"><img id="qrImg" src="" alt="QR Code"></div>
+    <div id="qrUrl" class="qr-url">Loading...</div>
+    <div class="row" style="justify-content:center;">
+      <button class="btn btn-sm" onclick="copyLanUrl()">Copy URL</button>
+      <button class="btn btn-ghost btn-sm" onclick="closeQR()">Close</button>
     </div>
   </div>
 </div>
@@ -503,6 +538,19 @@ async function testAuto(key) {
   toast('Running ' + key + '...');
   const r = await api('/api/smarthome/run', { trigger: key });
   toast(r.ok ? 'Automation executed!' : ('Partial/Error: ' + r.message));
+}
+
+function openQR() {
+  document.getElementById('qrImg').src = '/api/smarthome/qr.svg?t=' + Date.now();
+  document.getElementById('qrUrl').textContent = STATE.lan_url || window.location.href;
+  document.getElementById('qrBackdrop').classList.add('open');
+}
+function closeQR() {
+  document.getElementById('qrBackdrop').classList.remove('open');
+}
+function copyLanUrl() {
+  const u = STATE.lan_url || window.location.href;
+  navigator.clipboard.writeText(u).then(() => toast('URL copied!')).catch(() => toast(u));
 }
 
 loadState();

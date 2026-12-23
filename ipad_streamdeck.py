@@ -1500,7 +1500,24 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
         elif path in ("/smarthome", "/smarthome/"):
             self._send_html(SMARTHOME_HTML)
         elif path == "/api/smarthome/status":
-            self._send_json(smart_home.get_public_config())
+            st = smart_home.get_public_config()
+            st["lan_url"] = f"http://{get_lan_ip()}:{PORT}/smarthome"
+            self._send_json(st)
+        elif path == "/api/smarthome/qr.svg":
+            try:
+                import segno
+                url = f"http://{get_lan_ip()}:{PORT}/smarthome"
+                buf = io.BytesIO()
+                segno.make(url).save(buf, kind="svg", scale=6, border=2, dark="#0b0e14", light="#ffffff")
+                data = buf.getvalue()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except Exception as e:
+                self._send_json({"ok": False, "message": str(e)}, 500)
         elif path == "/api/config":
             try:
                 cfg = load_config()
