@@ -82,16 +82,11 @@ if (Test-Path $dstPlugin) {
 Copy-Item -Recurse -Force $srcPlugin $dstPlugin
 Write-Host "    -> Plugin installe dans $dstPlugin" -ForegroundColor Green
 
-# 4. Configurer l'IP Wi-Fi de l'iPad (optionnel si USB via iTunes / Apple Devices)
+# 4. Configurer l' si USB via iTunes / Apple Devices)
 $cfgDir = Join-Path $env:USERPROFILE ".config\ipad-streamdeck"
 $ipFile = Join-Path $cfgDir "wifi_ip"
 New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
-$existingIp = if (Test-Path $ipFile) { (Get-Content $ipFile -Raw).Trim() } else { "" }
-$prompt = if ($existingIp) { "IP Wi-Fi de l'iPad (Entree pour garder $existingIp)" } else { "IP Wi-Fi de l'iPad (ex: 192.168.1.77, ou vide pour USB uniquement)" }
-$newIp = Read-Host "[4/7] $prompt"
-if ($newIp.Trim()) {
-    Set-Content -Path $ipFile -Value $newIp.Trim() -Encoding ASCII
-}
+# (IP Wi-Fi : detectee automatiquement a l'etape iPad, saisie manuelle seulement si rien trouve)
 
 # 5. Cle SSH + deploiement de l'app sur l'iPad
 $key = Join-Path $env:USERPROFILE ".ssh\id_ipad_deck"
