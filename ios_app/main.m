@@ -1150,8 +1150,8 @@ static float parseWidgetPercent(NSString *val) {
     [bgBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
     [_shutdownOverlay addSubview:bgBtn];
 
-    CGFloat cw = 480.0f, ch = 204.0f;
-    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(floorf((b.size.width - cw) / 2.0f), floorf((b.size.height - ch) / 2.0f), cw, ch)];
+    CGFloat cw = 520.0f, ch = 204.0f;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(floorf((b.size.width - cw) / 2.0f), b.size.height - ch - 22.0f, cw, ch)];
     card.backgroundColor = [UIColor colorWithRed:0.10f green:0.115f blue:0.15f alpha:1.0f];
     card.opaque = YES;
     card.layer.cornerRadius = 20.0f;
@@ -1180,7 +1180,7 @@ static float parseWidgetPercent(NSString *val) {
     [sub release];
 
     UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    cancelBtn.frame = CGRectMake(20, 122, 136, 54);
+    cancelBtn.frame = CGRectMake(20, 122, 148, 56);
     cancelBtn.backgroundColor = [UIColor colorWithRed:0.19f green:0.22f blue:0.29f alpha:1.0f];
     cancelBtn.layer.cornerRadius = 12.0f;
     cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
@@ -1190,7 +1190,7 @@ static float parseWidgetPercent(NSString *val) {
     [card addSubview:cancelBtn];
 
     UIButton *rebootBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    rebootBtn.frame = CGRectMake(172, 122, 136, 54);
+    rebootBtn.frame = CGRectMake(186, 122, 148, 56);
     rebootBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.47f blue:0.04f alpha:1.0f];
     rebootBtn.layer.cornerRadius = 12.0f;
     rebootBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
@@ -1200,7 +1200,7 @@ static float parseWidgetPercent(NSString *val) {
     [card addSubview:rebootBtn];
 
     UIButton *okBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    okBtn.frame = CGRectMake(324, 122, 136, 54);
+    okBtn.frame = CGRectMake(352, 122, 148, 56);
     okBtn.backgroundColor = [UIColor colorWithRed:0.86f green:0.20f blue:0.20f alpha:1.0f];
     okBtn.layer.cornerRadius = 12.0f;
     okBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
@@ -1616,24 +1616,36 @@ static void registerBundledFontsOnce(void) {
     [dismissBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
     [_clipBackdrop addSubview:dismissBtn];
 
-    CGFloat pw = 640.0f, ph = 468.0f;
-    _clipPanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), floorf((h - ph) / 2.0f), pw, ph)];
+    CGFloat pw = 680.0f, ph = 468.0f;
+    _clipPanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), h - ph - 14.0f, pw, ph)];
     _clipPanel.backgroundColor = [UIColor colorWithRed:0.067f green:0.080f blue:0.112f alpha:1.0f];
     _clipPanel.opaque = YES;
     _clipPanel.layer.borderWidth = 1.5f;
     _clipPanel.layer.borderColor = [UIColor colorWithRed:0.22f green:0.55f blue:0.95f alpha:0.85f].CGColor;
     [_clipBackdrop addSubview:_clipPanel];
 
-    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(18, 14, 330, 26)];
+    _clipListView = [[UIView alloc] initWithFrame:CGRectMake(14, 12, pw - 28, ph - 68)];
+    _clipListView.backgroundColor = _clipPanel.backgroundColor;
+    _clipListView.opaque = YES;
+    [_clipPanel addSubview:_clipListView];
+    [_clipListView release];
+
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, ph - 52, pw - 28, 1)];
+    sep.backgroundColor = [UIColor colorWithRed:0.15f green:0.19f blue:0.27f alpha:1.0f];
+    sep.opaque = YES;
+    [_clipPanel addSubview:sep];
+    [sep release];
+
+    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(18, ph - 40, 330, 26)];
     hdr.backgroundColor = _clipPanel.backgroundColor;
     hdr.opaque = YES;
-    hdr.font = [UIFont boldSystemFontOfSize:17.0f];
+    hdr.font = [UIFont boldSystemFontOfSize:16.0f];
     hdr.textColor = [UIColor whiteColor];
     hdr.text = @"Presse-papiers — 5 derniers Ctrl+C";
     [_clipPanel addSubview:hdr];
     [hdr release];
 
-    _clipFeedbackLbl = [[UILabel alloc] initWithFrame:CGRectMake(pw - 244, 15, 86, 24)];
+    _clipFeedbackLbl = [[UILabel alloc] initWithFrame:CGRectMake(pw - 266, ph - 39, 86, 24)];
     _clipFeedbackLbl.backgroundColor = _clipPanel.backgroundColor;
     _clipFeedbackLbl.opaque = YES;
     _clipFeedbackLbl.textAlignment = UITextAlignmentRight;
@@ -1644,36 +1656,24 @@ static void registerBundledFontsOnce(void) {
     [_clipFeedbackLbl release];
 
     UIButton *clearBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    clearBtn.frame = CGRectMake(pw - 148, 12, 64, 28);
+    clearBtn.frame = CGRectMake(pw - 170, ph - 44, 72, 34);
     clearBtn.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
-    clearBtn.layer.cornerRadius = 7.0f;
-    clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    clearBtn.layer.cornerRadius = 8.0f;
+    clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     [clearBtn setTitle:@"Vider" forState:UIControlStateNormal];
     [clearBtn setTitleColor:[UIColor colorWithRed:0.80f green:0.85f blue:0.95f alpha:1.0f] forState:UIControlStateNormal];
     [clearBtn addTarget:self action:@selector(onClearClipboardHistory) forControlEvents:UIControlEventTouchUpInside];
     [_clipPanel addSubview:clearBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    closeBtn.frame = CGRectMake(pw - 76, 12, 62, 28);
+    closeBtn.frame = CGRectMake(pw - 90, ph - 44, 76, 34);
     closeBtn.backgroundColor = [UIColor colorWithRed:0.20f green:0.46f blue:0.88f alpha:1.0f];
-    closeBtn.layer.cornerRadius = 7.0f;
-    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    closeBtn.layer.cornerRadius = 8.0f;
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
     [_clipPanel addSubview:closeBtn];
-
-    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, 50, pw - 28, 1)];
-    sep.backgroundColor = [UIColor colorWithRed:0.15f green:0.19f blue:0.27f alpha:1.0f];
-    sep.opaque = YES;
-    [_clipPanel addSubview:sep];
-    [sep release];
-
-    _clipListView = [[UIView alloc] initWithFrame:CGRectMake(14, 58, pw - 28, ph - 70)];
-    _clipListView.backgroundColor = _clipPanel.backgroundColor;
-    _clipListView.opaque = YES;
-    [_clipPanel addSubview:_clipListView];
-    [_clipListView release];
 
     [_clipPanel release];
     [self.view addSubview:_clipBackdrop];
@@ -1842,54 +1842,54 @@ static void registerBundledFontsOnce(void) {
     [dismissBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
     [_queueBackdrop addSubview:dismissBtn];
 
-    CGFloat pw = 620.0f, ph = 540.0f;
-    _queuePanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), floorf((h - ph) / 2.0f), pw, ph)];
+    CGFloat pw = 680.0f, ph = 520.0f;
+    _queuePanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), h - ph - 14.0f, pw, ph)];
     _queuePanel.backgroundColor = [UIColor colorWithRed:0.07f green:0.082f blue:0.115f alpha:1.0f];
     _queuePanel.opaque = YES;
     _queuePanel.layer.borderWidth = 1.5f;
     _queuePanel.layer.borderColor = [UIColor colorWithRed:0.98f green:0.18f blue:0.28f alpha:0.85f].CGColor;
     [_queueBackdrop addSubview:_queuePanel];
 
-    _queueTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 14, 380, 26)];
+    _queueScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 12, pw - 28, ph - 68)];
+    _queueScroll.backgroundColor = _queuePanel.backgroundColor;
+    _queueScroll.opaque = YES;
+    [_queuePanel addSubview:_queueScroll];
+    [_queueScroll release];
+
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, ph - 52, pw - 28, 1)];
+    sep.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.27f alpha:1.0f];
+    sep.opaque = YES;
+    [_queuePanel addSubview:sep];
+    [sep release];
+
+    _queueTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, ph - 40, 380, 26)];
     _queueTitleLbl.backgroundColor = _queuePanel.backgroundColor;
     _queueTitleLbl.opaque = YES;
-    _queueTitleLbl.font = [UIFont boldSystemFontOfSize:17.0f];
+    _queueTitleLbl.font = [UIFont boldSystemFontOfSize:16.0f];
     _queueTitleLbl.textColor = [UIColor whiteColor];
     _queueTitleLbl.text = @"Cider — A suivre";
     [_queuePanel addSubview:_queueTitleLbl];
     [_queueTitleLbl release];
 
     UIButton *refBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    refBtn.frame = CGRectMake(pw - 166, 12, 82, 28);
+    refBtn.frame = CGRectMake(pw - 186, ph - 44, 92, 34);
     refBtn.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
     refBtn.layer.cornerRadius = 8.0f;
-    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     [refBtn setTitle:@"Actualiser" forState:UIControlStateNormal];
     [refBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.85f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
     [refBtn addTarget:self action:@selector(onRefreshCiderQueue) forControlEvents:UIControlEventTouchUpInside];
     [_queuePanel addSubview:refBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    closeBtn.frame = CGRectMake(pw - 76, 12, 62, 28);
+    closeBtn.frame = CGRectMake(pw - 86, ph - 44, 72, 34);
     closeBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.16f blue:0.26f alpha:1.0f];
     closeBtn.layer.cornerRadius = 8.0f;
-    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
     [_queuePanel addSubview:closeBtn];
-
-    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, 50, pw - 28, 1)];
-    sep.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.27f alpha:1.0f];
-    sep.opaque = YES;
-    [_queuePanel addSubview:sep];
-    [sep release];
-
-    _queueScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 58, pw - 28, ph - 70)];
-    _queueScroll.backgroundColor = _queuePanel.backgroundColor;
-    _queueScroll.opaque = YES;
-    [_queuePanel addSubview:_queueScroll];
-    [_queueScroll release];
 
     [_queuePanel release];
     [self.view addSubview:_queueBackdrop];
