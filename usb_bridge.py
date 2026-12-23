@@ -52,6 +52,7 @@ MSG_AUDIO_PCM = 0x09
 MSG_OD_IMG_REF = 0x0A
 MSG_CIDER_QUEUE = 0x0B
 MSG_OPEN_OVERLAY = 0x0C
+MSG_BOOT_ENTRIES = 0x0D
 OD_IMG_CACHE_MAX = 64
 
 
@@ -78,6 +79,7 @@ MSG_SHUTDOWN_CONFIRM = 0x1B
 MSG_TERM_IN = 0x1C
 MSG_CLIPBOARD_SELECT = 0x1D
 MSG_CIDER_JUMP = 0x1E
+MSG_BOOT_SELECT = 0x1F
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -338,6 +340,11 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_OPEN_OVERLAY, struct.pack(">B", int(overlay_id)))
 
+    def push_boot_entries(self, data_dict):
+        if not self.connected:
+            return
+        self.send_frame(MSG_BOOT_ENTRIES, json.dumps(data_dict).encode("utf-8"))
+
     def _drop_connection(self):
         self.connected = False
         self._sent_app_icons.clear()
@@ -442,6 +449,10 @@ class USBDeckBridge:
                     idx = struct.unpack(">I", payload[:4])[0]
                     if "on_cider_jump" in self.cb:
                         self.cb["on_cider_jump"](idx)
+                elif msg_type == MSG_BOOT_SELECT and len(payload) > 0:
+                    boot_id = payload.decode("utf-8", "ignore").strip()
+                    if boot_id and "on_boot_select" in self.cb:
+                        self.cb["on_boot_select"](boot_id)
                 elif msg_type == MSG_PING:
                     pass
         except Exception:

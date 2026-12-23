@@ -78,9 +78,9 @@
     },
     {
       "UUID": "com.ipad.streamdeck.reboot_windows",
-      "Name": "Redemarrer sur Windows (iPad)",
+      "Name": "Selecteur OS / Boot (iPad)",
       "Icon": "icons/windows",
-      "Tooltip": "Ouvre la confirmation pour redemarrer directement sur Windows (UEFI BootNext)",
+      "Tooltip": "Affiche tous les OS / entrees UEFI du PC sur l'iPad et redemarre sur celui choisi",
       "Controllers": ["Keypad"],
       "States": [
         {
