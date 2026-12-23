@@ -62,6 +62,8 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_TERM_IN          0x1C
 #define MSG_CLIPBOARD_SELECT 0x1D
 #define MSG_CIDER_JUMP       0x1E
+#define MSG_OD_NEED_IMG      0x1F
+#define MSG_OD_HAVE_HASHES   0x20
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -635,8 +637,9 @@ static float parseWidgetPercent(NSString *val) {
     NSDictionary *_widgets;
     NSDictionary *_toggleStates;
     NSMutableDictionary *_odImages;     // NSNumber(pos) -> UIImage
-    NSMutableDictionary *_odImgCache;   // NSNumber(uint64 hash) -> pre-rounded UIImage (LRU 64)
+    NSMutableDictionary *_odImgCache;   // NSNumber(uint64 hash) -> pre-rounded UIImage (LRU 128)
     NSMutableArray *_odImgCacheOrder;
+    NSString *_odDiskCacheDir;          // Persistent disk icon cache on iPad flash storage!
     NSMutableDictionary *_assetImages;  // NSString(path) -> UIImage
     NSMutableDictionary *_odButtons;    // NSNumber(pos) -> UIButton
     NSMutableDictionary *_widgetLabels; // NSNumber(btnIdx) -> UILabel
@@ -670,6 +673,10 @@ static float parseWidgetPercent(NSString *val) {
         _odImages = [[NSMutableDictionary alloc] init];
         _odImgCache = [[NSMutableDictionary alloc] initWithCapacity:OD_IMG_CACHE_MAX];
         _odImgCacheOrder = [[NSMutableArray alloc] initWithCapacity:OD_IMG_CACHE_MAX];
+        NSArray *cdirs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+        NSString *cbase = ([cdirs count] > 0) ? [cdirs objectAtIndex:0] : NSTemporaryDirectory();
+        _odDiskCacheDir = [[cbase stringByAppendingPathComponent:@"od_icons"] retain];
+        [[NSFileManager defaultManager] createDirectoryAtPath:_odDiskCacheDir withIntermediateDirectories:YES attributes:nil error:nil];
         _assetImages = [[NSMutableDictionary alloc] init];
         _odButtons = [[NSMutableDictionary alloc] init];
         _widgetLabels = [[NSMutableDictionary alloc] init];
@@ -706,6 +713,7 @@ static float parseWidgetPercent(NSString *val) {
     [_odImages release];
     [_odImgCache release];
     [_odImgCacheOrder release];
+    [_odDiskCacheDir release];
     [_assetImages release];
     [_odButtons release];
     [_widgetLabels release];
@@ -3431,6 +3439,28 @@ static int recv_exact(int fd, void *buf, size_t n) {
             _clientSock = cli;
             pthread_mutex_unlock(&_sockMutex);
 
+            // Immediately advertise all icon hashes already saved on iPad disk so PC sends 9-byte refs!
+            {
+                NSArray *files = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:_odDiskCacheDir error:nil];
+                if ([files count] > 0) {
+                    NSMutableData *hPayload = [NSMutableData dataWithCapacity:[files count] * 8];
+                    for (NSString *fn in files) {
+                        if ([fn length] == 20 && [fn hasSuffix:@".jpg"]) {
+                            unsigned long long hv = 0;
+                            NSScanner *sc = [NSScanner scannerWithString:[fn substringToIndex:16]];
+                            if ([sc scanHexLongLong:&hv]) {
+                                uint8_t be[8];
+                                for (int k = 7; k >= 0; k--) { be[k] = (uint8_t)(hv & 0xFF); hv >>= 8; }
+                                [hPayload appendBytes:be length:8];
+                            }
+                        }
+                    }
+                    if ([hPayload length] > 0) {
+                        [self sendFrameType:MSG_OD_HAVE_HASHES payload:[hPayload bytes] length:(uint32_t)[hPayload length]];
+                    }
+                }
+            }
+
             dispatch_async(dispatch_get_main_queue(), ^{
                 _usbConnected = YES;
                 [self cancelDisconnectSleepTimer];
@@ -3501,6 +3531,11 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             });
                         } else {
                             NSData *imgData = [buf subdataWithRange:NSMakeRange(1, len - 1)];
+                            // Save persistently to iPad disk cache if not already stored
+                            NSString *diskPath = [_odDiskCacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx.jpg", (unsigned long long)h]];
+                            if (![[NSFileManager defaultManager] fileExistsAtPath:diskPath]) {
+                                [imgData writeToFile:diskPath atomically:NO];
+                            }
                             UIImage *raw = [UIImage imageWithData:imgData];
                             if (raw) {
                                 UIImage *rounded = [makeRoundedKeyImage(raw, _odKeySize, 16.0f) retain];
@@ -3530,16 +3565,45 @@ static int recv_exact(int fd, void *buf, size_t n) {
                     NSInteger pos = bytes[0];
                     uint64_t h = 0;
                     for (int k = 0; k < 8; k++) h = (h << 8) | (uint64_t)bytes[1 + k];
-                    NSNumber *hKey = [[NSNumber numberWithUnsignedLongLong:h] retain];
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        UIImage *cached = [_odImgCache objectForKey:hKey];
+                    NSNumber *hKey = [NSNumber numberWithUnsignedLongLong:h];
+                    UIImage *cached = nil;
+                    @synchronized(_odImgCache) {
+                        cached = [[_odImgCache objectForKey:hKey] retain];
                         if (cached) {
                             [_odImgCacheOrder removeObject:hKey];
                             [_odImgCacheOrder addObject:hKey];
-                            [self applyDecodedODImage:cached forPos:pos];
                         }
-                        [hKey release];
-                    });
+                    }
+                    if (!cached) {
+                        // Try persistent iPad disk cache!
+                        NSString *diskPath = [_odDiskCacheDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%016llx.jpg", (unsigned long long)h]];
+                        NSData *diskData = [NSData dataWithContentsOfFile:diskPath];
+                        if (diskData) {
+                            UIImage *raw = [UIImage imageWithData:diskData];
+                            if (raw) {
+                                cached = [makeRoundedKeyImage(raw, _odKeySize, 16.0f) retain];
+                                @synchronized(_odImgCache) {
+                                    [_odImgCache setObject:cached forKey:hKey];
+                                    [_odImgCacheOrder removeObject:hKey];
+                                    [_odImgCacheOrder addObject:hKey];
+                                    if ([_odImgCacheOrder count] > OD_IMG_CACHE_MAX) {
+                                        NSNumber *evict = [_odImgCacheOrder objectAtIndex:0];
+                                        [_odImgCache removeObjectForKey:evict];
+                                        [_odImgCacheOrder removeObjectAtIndex:0];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (cached) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self applyDecodedODImage:cached forPos:pos];
+                            [cached release];
+                        });
+                    } else {
+                        // Self-heal: ask PC to send full image bytes immediately!
+                        [self sendFrameType:MSG_OD_NEED_IMG payload:bytes length:9];
+                    }
                 } else if (mtype == MSG_ASSET_IMG && len >= 3) {
                     const uint8_t *bytes = (const uint8_t *)[buf bytes];
                     uint16_t nameLen = ((uint16_t)bytes[0] << 8) | (uint16_t)bytes[1];

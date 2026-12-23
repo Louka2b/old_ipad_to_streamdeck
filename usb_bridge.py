@@ -78,6 +78,8 @@ MSG_SHUTDOWN_CONFIRM = 0x1B
 MSG_TERM_IN = 0x1C
 MSG_CLIPBOARD_SELECT = 0x1D
 MSG_CIDER_JUMP = 0x1E
+MSG_OD_NEED_IMG = 0x1F
+MSG_OD_HAVE_HASHES = 0x20
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -296,18 +298,35 @@ class USBDeckBridge:
             if not self.connected:
                 continue
             # Pack entire scene-switch batch into ONE atomic TCP write.
-            # Always send compact (~2.5KB) JPEG bytes so iPad's local hash cache can NEVER miss!
+            # Send 9-byte MSG_OD_IMG_REF if iPad already has this icon saved on disk/RAM,
+            # else send full compact JPEG (~2.5KB) which iPad saves permanently to disk!
             wire = bytearray()
+            new_hashes = []
             if clear:
                 wire += struct.pack(">BI", MSG_OD_CLEAR, 0)
             for pos, raw_bytes in items:
-                p = struct.pack(">B", int(pos)) + (raw_bytes or b"")
-                wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
+                if not raw_bytes:
+                    p = struct.pack(">B", int(pos))
+                    wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
+                    continue
+                h = _fnv1a_64(raw_bytes)
+                if h in self._od_sent_hashes:
+                    p = struct.pack(">BQ", int(pos), h)
+                    wire += struct.pack(">BI", MSG_OD_IMG_REF, len(p)) + p
+                else:
+                    p = struct.pack(">B", int(pos)) + raw_bytes
+                    wire += struct.pack(">BI", MSG_OD_IMG, len(p)) + p
+                    new_hashes.append(h)
             if wire:
                 with self.send_lock:
                     if self.sock:
                         try:
                             self.sock.sendall(bytes(wire))
+                            for h in new_hashes:
+                                self._od_sent_hashes[h] = True
+                                self._od_sent_hashes.move_to_end(h)
+                                if len(self._od_sent_hashes) > 256:
+                                    self._od_sent_hashes.popitem(last=False)
                         except Exception:
                             self._drop_connection()
 
@@ -451,6 +470,21 @@ class USBDeckBridge:
                     idx = struct.unpack(">I", payload[:4])[0]
                     if "on_cider_jump" in self.cb:
                         self.cb["on_cider_jump"](idx)
+                elif msg_type == MSG_OD_HAVE_HASHES and len(payload) >= 8:
+                    cnt = len(payload) // 8
+                    with self.send_lock:
+                        for i in range(cnt):
+                            h = struct.unpack(">Q", payload[i * 8:(i + 1) * 8])[0]
+                            self._od_sent_hashes[h] = True
+                elif msg_type == MSG_OD_NEED_IMG and len(payload) >= 9:
+                    pos = payload[0]
+                    h = struct.unpack(">Q", payload[1:9])[0]
+                    with self.send_lock:
+                        self._od_sent_hashes.pop(h, None)
+                    imgs = self.cb["get_opendeck_images"]()
+                    item = imgs.get(str(pos))
+                    if item and item[0]:
+                        self.send_frame(MSG_OD_IMG, struct.pack(">B", int(pos)) + item[0])
                 elif msg_type == MSG_PING:
                     pass
         except Exception:
