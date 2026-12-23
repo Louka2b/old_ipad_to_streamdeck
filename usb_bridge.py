@@ -43,6 +43,7 @@ MSG_OD_CLEAR = 0x04
 MSG_ASSET_IMG = 0x05
 MSG_ARTWORK = 0x06
 MSG_CONFIRM_SHUTDOWN = 0x07
+MSG_TERM_OUT = 0x08
 
 # Frame types iPad -> PC
 MSG_OD_KEY_DOWN = 0x10
@@ -57,6 +58,7 @@ MSG_DISCORD_VOL = 0x18
 MSG_VOLUME_SET = 0x19
 MSG_MEDIA_CMD = 0x1A
 MSG_SHUTDOWN_CONFIRM = 0x1B
+MSG_TERM_IN = 0x1C
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -230,6 +232,11 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_CONFIRM_SHUTDOWN, b"")
 
+    def push_term_out(self, text_bytes):
+        if not self.connected or not text_bytes:
+            return
+        self.send_frame(MSG_TERM_OUT, text_bytes)
+
     def _drop_connection(self):
         self.connected = False
         self._sent_app_icons.clear()
@@ -316,6 +323,9 @@ class USBDeckBridge:
                 elif msg_type == MSG_SHUTDOWN_CONFIRM:
                     if "on_shutdown_confirm" in self.cb:
                         self.cb["on_shutdown_confirm"]()
+                elif msg_type == MSG_TERM_IN and len(payload) > 0:
+                    if "on_term_in" in self.cb:
+                        self.cb["on_term_in"](payload)
                 elif msg_type == MSG_PING:
                     pass
         except Exception:

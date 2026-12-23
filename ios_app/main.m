@@ -29,6 +29,7 @@
 #define MSG_ASSET_IMG        0x05
 #define MSG_ARTWORK          0x06
 #define MSG_CONFIRM_SHUTDOWN 0x07
+#define MSG_TERM_OUT         0x08
 
 // iPad -> PC frame types
 #define MSG_OD_KEY_DOWN      0x10
@@ -43,6 +44,7 @@
 #define MSG_VOLUME_SET       0x19
 #define MSG_MEDIA_CMD        0x1A
 #define MSG_SHUTDOWN_CONFIRM 0x1B
+#define MSG_TERM_IN          0x1C
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -222,7 +224,7 @@ static float parseWidgetPercent(NSString *val) {
 // ---------------------------------------------------------------------------
 // Main ViewController
 // ---------------------------------------------------------------------------
-@interface DeckViewController : UIViewController {
+@interface DeckViewController : UIViewController <UITextFieldDelegate> {
     UIView *_topHeader;
     UIView *_battFill;
     UILabel *_battLabel;
@@ -250,6 +252,11 @@ static float parseWidgetPercent(NSString *val) {
     BOOL _isDraggingBarVol;
     UIView *_clockOverlay;
     UIView *_shutdownOverlay;
+    UIView *_termOverlay;
+    UITextView *_termOutput;
+    UIView *_termInputBar;
+    UITextField *_termField;
+    NSMutableString *_termBuffer;
     UILabel *_bigClockLabel;
     UILabel *_bigDateLabel;
     UIImageView *_npArtView;
@@ -425,8 +432,23 @@ static float parseWidgetPercent(NSString *val) {
     [_topHeader addSubview:_statusLabel];
     [_statusLabel release];
 
+    // Mini Terminal button ">_" just to the left of the battery indicator
+    UIButton *termBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    termBtn.frame = CGRectMake(w - 150, 5, 34, 24);
+    termBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.135f blue:0.185f alpha:1.0f];
+    termBtn.layer.cornerRadius = 6.0f;
+    termBtn.layer.borderWidth = 1.0f;
+    termBtn.layer.borderColor = [UIColor colorWithRed:0.25f green:0.78f blue:0.48f alpha:1.0f].CGColor;
+    termBtn.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:13.0f] ?: [UIFont boldSystemFontOfSize:12.0f];
+    [termBtn setTitle:@">_" forState:UIControlStateNormal];
+    [termBtn setTitleColor:[UIColor colorWithRed:0.35f green:0.92f blue:0.56f alpha:1.0f] forState:UIControlStateNormal];
+    [termBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateHighlighted];
+    termBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [termBtn addTarget:self action:@selector(onOpenTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
+    [_topHeader addSubview:termBtn];
+
     // Battery percentage + flat battery icon on top-right
-    _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 150, 7, 96, 22)];
+    _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 110, 7, 56, 22)];
     _battLabel.backgroundColor = rootBg;
     _battLabel.opaque = YES;
     _battLabel.textAlignment = UITextAlignmentRight;
@@ -849,6 +871,216 @@ static float parseWidgetPercent(NSString *val) {
 - (void)onConfirmShutdown {
     _shutdownOverlay.hidden = YES;
     [self sendFrameType:MSG_SHUTDOWN_CONFIRM payload:NULL length:0];
+}
+
+// ---------------------------------------------------------------------------
+// Interactive PC Bash Terminal Overlay (triggered by ">_" in top bar)
+// ---------------------------------------------------------------------------
+- (void)buildTerminalOverlayIfNeeded {
+    if (_termOverlay) return;
+    CGRect b = self.view.bounds;
+    CGFloat w = b.size.width;
+    CGFloat h = b.size.height;
+    UIColor *termBg = [UIColor colorWithRed:0.04f green:0.05f blue:0.07f alpha:1.0f];
+    UIColor *barBg = [UIColor colorWithRed:0.085f green:0.10f blue:0.135f alpha:1.0f];
+
+    _termBuffer = [[NSMutableString alloc] initWithCapacity:8192];
+
+    _termOverlay = [[UIView alloc] initWithFrame:b];
+    _termOverlay.backgroundColor = termBg;
+    _termOverlay.opaque = YES;
+    _termOverlay.hidden = YES;
+    _termOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    // Top bar
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 46)];
+    hdr.backgroundColor = barBg;
+    hdr.opaque = YES;
+    [_termOverlay addSubview:hdr];
+
+    UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, 320, 26)];
+    tLbl.backgroundColor = barBg;
+    tLbl.opaque = YES;
+    tLbl.font = [UIFont fontWithName:@"Courier-Bold" size:16.0f] ?: [UIFont boldSystemFontOfSize:16.0f];
+    tLbl.textColor = [UIColor colorWithRed:0.35f green:0.92f blue:0.56f alpha:1.0f];
+    tLbl.text = @">_ Terminal PC (bash)";
+    [hdr addSubview:tLbl];
+    [tLbl release];
+
+    UIButton *ctrlCBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    ctrlCBtn.frame = CGRectMake(w - 284, 8, 82, 30);
+    ctrlCBtn.backgroundColor = [UIColor colorWithRed:0.24f green:0.18f blue:0.14f alpha:1.0f];
+    ctrlCBtn.layer.cornerRadius = 8.0f;
+    ctrlCBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [ctrlCBtn setTitle:@"Ctrl+C" forState:UIControlStateNormal];
+    [ctrlCBtn setTitleColor:[UIColor colorWithRed:1.0f green:0.70f blue:0.35f alpha:1.0f] forState:UIControlStateNormal];
+    [ctrlCBtn addTarget:self action:@selector(onTermCtrlC) forControlEvents:UIControlEventTouchUpInside];
+    [hdr addSubview:ctrlCBtn];
+
+    UIButton *clearBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    clearBtn.frame = CGRectMake(w - 194, 8, 82, 30);
+    clearBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.26f alpha:1.0f];
+    clearBtn.layer.cornerRadius = 8.0f;
+    clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [clearBtn setTitle:@"Clear" forState:UIControlStateNormal];
+    [clearBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [clearBtn addTarget:self action:@selector(onTermClear) forControlEvents:UIControlEventTouchUpInside];
+    [hdr addSubview:clearBtn];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    closeBtn.frame = CGRectMake(w - 104, 8, 90, 30);
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.78f green:0.20f blue:0.20f alpha:1.0f];
+    closeBtn.layer.cornerRadius = 8.0f;
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(onCloseTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
+    [hdr addSubview:closeBtn];
+    [hdr release];
+
+    // Output text view
+    _termOutput = [[UITextView alloc] initWithFrame:CGRectMake(8, 50, w - 16, h - 50 - 56)];
+    _termOutput.backgroundColor = termBg;
+    _termOutput.opaque = YES;
+    _termOutput.editable = NO;
+    _termOutput.font = [UIFont fontWithName:@"Courier" size:15.0f] ?: [UIFont systemFontOfSize:15.0f];
+    _termOutput.textColor = [UIColor colorWithRed:0.86f green:0.90f blue:0.95f alpha:1.0f];
+    _termOutput.text = @"";
+    [_termOverlay addSubview:_termOutput];
+    [_termOutput release];
+
+    // Bottom input bar (moves above keyboard automatically)
+    _termInputBar = [[UIView alloc] initWithFrame:CGRectMake(0, h - 54, w, 54)];
+    _termInputBar.backgroundColor = barBg;
+    _termInputBar.opaque = YES;
+    [_termOverlay addSubview:_termInputBar];
+    [_termInputBar release];
+
+    UILabel *promptLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 22, 30)];
+    promptLbl.backgroundColor = barBg;
+    promptLbl.opaque = YES;
+    promptLbl.font = [UIFont fontWithName:@"Courier-Bold" size:18.0f] ?: [UIFont boldSystemFontOfSize:18.0f];
+    promptLbl.textColor = [UIColor colorWithRed:0.35f green:0.92f blue:0.56f alpha:1.0f];
+    promptLbl.text = @"$";
+    [_termInputBar addSubview:promptLbl];
+    [promptLbl release];
+
+    _termField = [[UITextField alloc] initWithFrame:CGRectMake(38, 9, w - 160, 36)];
+    _termField.backgroundColor = [UIColor colorWithRed:0.05f green:0.06f blue:0.09f alpha:1.0f];
+    _termField.textColor = [UIColor whiteColor];
+    _termField.font = [UIFont fontWithName:@"Courier" size:16.0f] ?: [UIFont systemFontOfSize:16.0f];
+    _termField.borderStyle = UITextBorderStyleNone;
+    _termField.layer.cornerRadius = 8.0f;
+    _termField.layer.borderWidth = 1.0f;
+    _termField.layer.borderColor = [UIColor colorWithRed:0.22f green:0.27f blue:0.36f alpha:1.0f].CGColor;
+    _termField.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
+    UIView *padL = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 36)];
+    _termField.leftView = padL;
+    _termField.leftViewMode = UITextFieldViewModeAlways;
+    [padL release];
+    _termField.autocorrectionType = UITextAutocorrectionTypeNo;
+    _termField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _termField.returnKeyType = UIReturnKeySend;
+    _termField.placeholder = @"Tape une commande bash...";
+    _termField.delegate = self;
+    [_termInputBar addSubview:_termField];
+    [_termField release];
+
+    UIButton *sendBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    sendBtn.frame = CGRectMake(w - 112, 9, 98, 36);
+    sendBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.46f blue:0.92f alpha:1.0f];
+    sendBtn.layer.cornerRadius = 8.0f;
+    sendBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [sendBtn setTitle:@"Envoyer" forState:UIControlStateNormal];
+    [sendBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [sendBtn addTarget:self action:@selector(onTermSendTap) forControlEvents:UIControlEventTouchUpInside];
+    [_termInputBar addSubview:sendBtn];
+
+    [self.view addSubview:_termOverlay];
+    [_termOverlay release];
+
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+}
+
+- (void)onOpenTerminalOverlay {
+    [self onCloseScreenDash];
+    [self buildTerminalOverlayIfNeeded];
+    _termOverlay.hidden = NO;
+    [self.view bringSubviewToFront:_termOverlay];
+    uint8_t zero = 0;
+    [self sendFrameType:MSG_TERM_IN payload:&zero length:1];
+    [_termField becomeFirstResponder];
+}
+
+- (void)onCloseTerminalOverlay {
+    [_termField resignFirstResponder];
+    _termOverlay.hidden = YES;
+}
+
+- (void)onTermClear {
+    [_termBuffer setString:@""];
+    _termOutput.text = @"";
+}
+
+- (void)onTermCtrlC {
+    uint8_t etx = 0x03;
+    [self sendFrameType:MSG_TERM_IN payload:&etx length:1];
+}
+
+- (void)onTermSendTap {
+    NSString *cmd = _termField.text ?: @"";
+    NSString *line = [cmd stringByAppendingString:@"\n"];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if ([d length] > 0) {
+        [self sendFrameType:MSG_TERM_IN payload:[d bytes] length:(uint32_t)[d length]];
+    }
+    _termField.text = @"";
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    if (textField == _termField) {
+        [self onTermSendTap];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)appendTerminalText:(NSString *)chunk {
+    if (!chunk || [chunk length] == 0) return;
+    [self buildTerminalOverlayIfNeeded];
+    [_termBuffer appendString:chunk];
+    if ([_termBuffer length] > 16384) {
+        [_termBuffer deleteCharactersInRange:NSMakeRange(0, [_termBuffer length] - 12288)];
+    }
+    _termOutput.text = _termBuffer;
+    if ([_termBuffer length] > 0) {
+        [_termOutput scrollRangeToVisible:NSMakeRange([_termBuffer length] - 1, 1)];
+    }
+}
+
+- (void)onKeyboardWillShow:(NSNotification *)note {
+    if (!_termOverlay || _termOverlay.hidden) return;
+    CGRect kb = [[[note userInfo] objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect kbLocal = [self.view convertRect:kb fromView:nil];
+    CGFloat kbH = kbLocal.size.height;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat barY = h - kbH - 54.0f;
+    if (barY < 100.0f) barY = 100.0f;
+    _termInputBar.frame = CGRectMake(0, barY, w, 54.0f);
+    _termOutput.frame = CGRectMake(8, 50, w - 16, barY - 52.0f);
+    if ([_termBuffer length] > 0) {
+        [_termOutput scrollRangeToVisible:NSMakeRange([_termBuffer length] - 1, 1)];
+    }
+}
+
+- (void)onKeyboardWillHide:(NSNotification *)note {
+    if (!_termOverlay) return;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    _termInputBar.frame = CGRectMake(0, h - 54.0f, w, 54.0f);
+    _termOutput.frame = CGRectMake(8, 50, w - 16, h - 50.0f - 56.0f);
 }
 
 // ---------------------------------------------------------------------------
@@ -2306,6 +2538,14 @@ static int recv_exact(int fd, void *buf, size_t n) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         [self showShutdownConfirmOverlay];
                     });
+                } else if (mtype == MSG_TERM_OUT && len > 0) {
+                    NSString *chunk = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding];
+                    if (chunk) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            [self appendTerminalText:chunk];
+                            [chunk release];
+                        });
+                    }
                 } else if (mtype == MSG_ARTWORK && len > 0) {
                     UIImage *art = [[UIImage imageWithData:buf] retain];
                     if (art) {

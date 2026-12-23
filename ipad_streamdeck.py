@@ -12,6 +12,7 @@ import io
 import json
 import mimetypes
 import os
+import pty
 import re
 import shutil
 import socket
@@ -1392,6 +1393,69 @@ def _init_usb_bridge():
             subprocess.run(["systemctl", "poweroff"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=_run, daemon=True).start()
 
+    # Interactive PC bash PTY for the iPad's built-in terminal overlay
+    _ansi_re = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][AB012]|\r")
+
+    class _PCTerminal:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.master_fd = None
+            self.proc = None
+
+        def _ensure_started(self):
+            if self.proc is not None and self.proc.poll() is None and self.master_fd is not None:
+                return
+            if self.master_fd is not None:
+                try:
+                    os.close(self.master_fd)
+                except Exception:
+                    pass
+                self.master_fd = None
+            master, slave = pty.openpty()
+            env = os.environ.copy()
+            env["TERM"] = "dumb"
+            env["PS1"] = r"\u@\h:\w$ "
+            self.proc = subprocess.Popen(
+                ["/bin/bash", "-i"],
+                stdin=slave, stdout=slave, stderr=slave,
+                cwd=os.path.expanduser("~"),
+                env=env,
+                close_fds=True,
+                preexec_fn=os.setsid,
+            )
+            os.close(slave)
+            self.master_fd = master
+            threading.Thread(target=self._read_loop, args=(master,), daemon=True).start()
+
+        def _read_loop(self, fd):
+            while True:
+                try:
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        break
+                    txt = chunk.decode("utf-8", "replace")
+                    txt = _ansi_re.sub("", txt)
+                    if txt and USB_BRIDGE is not None:
+                        USB_BRIDGE.push_term_out(txt.encode("utf-8"))
+                except OSError:
+                    break
+
+        def write(self, data_bytes):
+            with self.lock:
+                self._ensure_started()
+                try:
+                    if data_bytes == b"\x00":
+                        # Open-ping: just ensure bash prompt is ready
+                        return
+                    os.write(self.master_fd, data_bytes)
+                except OSError:
+                    self.proc = None
+
+    _PC_TERM = _PCTerminal()
+
+    def _on_term_in(data_bytes):
+        _PC_TERM.write(data_bytes)
+
     USB_BRIDGE = USBDeckBridge({
         "get_config": load_config,
         "get_widgets_payload": _get_widgets_payload,
@@ -1412,6 +1476,7 @@ def _init_usb_bridge():
         "on_usb_connected": _on_usb_connected,
         "on_usb_need_wake": _on_usb_need_wake,
         "on_shutdown_confirm": _on_shutdown_confirm,
+        "on_term_in": _on_term_in,
     })
     USB_BRIDGE.start()
 
