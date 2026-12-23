@@ -79,7 +79,8 @@ New-Item -ItemType Directory -Force -Path $odPlugins | Out-Null
 if (Test-Path $dstPlugin) {
     Remove-Item -Recurse -Force $dstPlugin
 }
-Copy-Item -Recurse -Force $srcPlugin $dstPlugin
+New-Item -ItemType Directory -Force -Path $dstPlugin | Out-Null
+Copy-Item -Recurse -Force (Join-Path $srcPlugin "*") $dstPlugin
 Write-Host "    -> Plugin installe dans $dstPlugin" -ForegroundColor Green
 
 # 4. Configurer l' si USB via iTunes / Apple Devices)
