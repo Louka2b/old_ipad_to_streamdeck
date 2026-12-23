@@ -607,6 +607,7 @@ static float parseWidgetPercent(NSString *val) {
     UIScrollView *_queueScroll;
     UILabel *_queueTitleLbl;
     NSArray *_ciderQueueItems;
+    NSMutableDictionary *_queueArtViews;
     UILabel *_bigClockLabel;
     UILabel *_bigDateLabel;
     UIImageView *_npArtView;
@@ -1836,10 +1837,8 @@ static void registerBundledFontsOnce(void) {
     _queuePanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), floorf((h - ph) / 2.0f), pw, ph)];
     _queuePanel.backgroundColor = [UIColor colorWithRed:0.07f green:0.082f blue:0.115f alpha:1.0f];
     _queuePanel.opaque = YES;
-    _queuePanel.layer.cornerRadius = 18.0f;
     _queuePanel.layer.borderWidth = 1.5f;
     _queuePanel.layer.borderColor = [UIColor colorWithRed:0.98f green:0.18f blue:0.28f alpha:0.85f].CGColor;
-    _queuePanel.clipsToBounds = YES;
     [_queueBackdrop addSubview:_queuePanel];
 
     _queueTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 14, 380, 26)];
@@ -1909,6 +1908,8 @@ static void registerBundledFontsOnce(void) {
         [sv removeFromSuperview];
         [sv release];
     }
+    if (!_queueArtViews) _queueArtViews = [[NSMutableDictionary alloc] init];
+    [_queueArtViews removeAllObjects];
 
     CGFloat lw = _queueScroll.bounds.size.width;
     NSInteger n = (NSInteger)[_ciderQueueItems count];
@@ -1925,55 +1926,69 @@ static void registerBundledFontsOnce(void) {
         [empty release];
         _queueScroll.contentSize = CGSizeMake(lw, _queueScroll.bounds.size.height);
     } else {
-        UIColor *rowBg = [UIColor colorWithRed:0.11f green:0.13f blue:0.18f alpha:1.0f];
-        UIColor *curBg = [UIColor colorWithRed:0.24f green:0.09f blue:0.14f alpha:1.0f];
-        CGFloat rowH = 56.0f;
-        CGFloat gap = 7.0f;
+        // 100% opaque flat rows (zero cornerRadius/clipsToBounds offscreen masking -> locked 60 FPS on Apple A4!)
+        UIColor *rowBg = [UIColor colorWithRed:0.095f green:0.112f blue:0.155f alpha:1.0f];
+        UIColor *altBg = [UIColor colorWithRed:0.080f green:0.094f blue:0.132f alpha:1.0f];
+        UIColor *curBg = [UIColor colorWithRed:0.22f green:0.085f blue:0.135f alpha:1.0f];
+        UIColor *artBg = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
+        UIColor *sepBg = [UIColor colorWithRed:0.14f green:0.17f blue:0.23f alpha:1.0f];
+        CGFloat rowH = 58.0f;
         for (NSInteger i = 0; i < n; i++) {
             NSDictionary *it = [_ciderQueueItems objectAtIndex:i];
             NSInteger qIdx = [[it objectForKey:@"index"] integerValue];
             NSString *title = [it objectForKey:@"title"] ?: @"Sans titre";
             NSString *artist = [it objectForKey:@"artist"] ?: @"";
             NSString *dur = [it objectForKey:@"duration"] ?: @"";
+            NSString *artKey = [it objectForKey:@"artKey"] ?: @"";
             BOOL isCur = [[it objectForKey:@"current"] boolValue];
 
             UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
-            row.frame = CGRectMake(0, i * (rowH + gap), lw, rowH);
+            row.frame = CGRectMake(0, i * rowH, lw, rowH);
             row.tag = qIdx;
-            row.backgroundColor = isCur ? curBg : rowBg;
-            row.layer.cornerRadius = 11.0f;
-            row.layer.borderWidth = 1.0f;
-            row.layer.borderColor = isCur
-                ? [UIColor colorWithRed:0.98f green:0.22f blue:0.34f alpha:1.0f].CGColor
-                : [UIColor colorWithRed:0.18f green:0.22f blue:0.30f alpha:1.0f].CGColor;
-            row.clipsToBounds = YES;
+            row.backgroundColor = isCur ? curBg : ((i % 2 == 0) ? rowBg : altBg);
+            row.opaque = YES;
             [row addTarget:self action:@selector(onTapCiderQueueTrack:) forControlEvents:UIControlEventTouchUpInside];
 
-            UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(10, 16, 40, 24)];
-            badge.backgroundColor = isCur
-                ? [UIColor colorWithRed:0.95f green:0.18f blue:0.30f alpha:1.0f]
-                : [UIColor colorWithRed:0.18f green:0.21f blue:0.29f alpha:1.0f];
-            badge.layer.cornerRadius = 6.0f;
-            badge.clipsToBounds = YES;
-            badge.textAlignment = UITextAlignmentCenter;
-            badge.font = [UIFont boldSystemFontOfSize:11.0f];
-            badge.textColor = [UIColor whiteColor];
-            badge.text = isCur ? @"PLAY" : [NSString stringWithFormat:@"+%d", (int)i];
-            badge.userInteractionEnabled = NO;
-            [row addSubview:badge];
-            [badge release];
+            if (isCur) {
+                UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 4, rowH)];
+                bar.backgroundColor = [UIColor colorWithRed:0.98f green:0.18f blue:0.28f alpha:1.0f];
+                bar.opaque = YES;
+                bar.userInteractionEnabled = NO;
+                [row addSubview:bar];
+                [bar release];
+            }
 
-            UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(60, 8, lw - 122, 22)];
+            // Crisp 44x44 opaque album cover (updated live without rebuilding list!)
+            UIImageView *artView = [[UIImageView alloc] initWithFrame:CGRectMake(12, 7, 44, 44)];
+            artView.backgroundColor = artBg;
+            artView.opaque = YES;
+            artView.contentMode = UIViewContentModeScaleAspectFill;
+            artView.userInteractionEnabled = NO;
+            if ([artKey length] > 0) {
+                NSString *fullKey = [@"cqart:" stringByAppendingString:artKey];
+                UIImage *cachedImg = [_assetImages objectForKey:fullKey];
+                if (cachedImg) artView.image = cachedImg;
+                NSMutableArray *arr = [_queueArtViews objectForKey:fullKey];
+                if (!arr) {
+                    arr = [NSMutableArray array];
+                    [_queueArtViews setObject:arr forKey:fullKey];
+                }
+                [arr addObject:artView];
+            }
+            [row addSubview:artView];
+            [artView release];
+
+            UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 9, lw - 130, 22)];
             tLbl.backgroundColor = row.backgroundColor;
             tLbl.opaque = YES;
             tLbl.font = [UIFont boldSystemFontOfSize:14.0f];
-            tLbl.textColor = [UIColor whiteColor];
+            tLbl.textColor = isCur ? [UIColor colorWithRed:1.0f green:0.62f blue:0.68f alpha:1.0f] : [UIColor whiteColor];
             tLbl.text = title;
             tLbl.userInteractionEnabled = NO;
             [row addSubview:tLbl];
             [tLbl release];
 
-            UILabel *aLbl = [[UILabel alloc] initWithFrame:CGRectMake(60, 31, lw - 122, 18)];
+            UILabel *aLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 32, lw - 130, 18)];
             aLbl.backgroundColor = row.backgroundColor;
             aLbl.opaque = YES;
             aLbl.font = [UIFont systemFontOfSize:12.0f];
@@ -1983,20 +1998,27 @@ static void registerBundledFontsOnce(void) {
             [row addSubview:aLbl];
             [aLbl release];
 
-            UILabel *dLbl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 58, 17, 46, 22)];
+            UILabel *dLbl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 60, 18, 48, 22)];
             dLbl.backgroundColor = row.backgroundColor;
             dLbl.opaque = YES;
             dLbl.textAlignment = UITextAlignmentRight;
             dLbl.font = [UIFont systemFontOfSize:12.0f];
             dLbl.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.74f alpha:1.0f];
-            dLbl.text = dur;
+            dLbl.text = isCur ? @"PLAY" : dur;
             dLbl.userInteractionEnabled = NO;
             [row addSubview:dLbl];
             [dLbl release];
 
+            UIView *rSep = [[UIView alloc] initWithFrame:CGRectMake(66, rowH - 1, lw - 66, 1)];
+            rSep.backgroundColor = sepBg;
+            rSep.opaque = YES;
+            rSep.userInteractionEnabled = NO;
+            [row addSubview:rSep];
+            [rSep release];
+
             [_queueScroll addSubview:row];
         }
-        _queueScroll.contentSize = CGSizeMake(lw, n * (rowH + gap) + 8.0f);
+        _queueScroll.contentSize = CGSizeMake(lw, n * rowH);
     }
 
     _queueBackdrop.hidden = NO;
@@ -3492,6 +3514,11 @@ static int recv_exact(int fd, void *buf, size_t n) {
                                     [self rebuildMixerAppsUI];
                                 } else if ([assetName hasPrefix:@"dcavatar:"]) {
                                     [self rebuildDiscordVoiceUI];
+                                } else if ([assetName hasPrefix:@"cqart:"]) {
+                                    NSArray *views = [_queueArtViews objectForKey:assetName];
+                                    for (UIImageView *iv in views) {
+                                        iv.image = img;
+                                    }
                                 }
                                 [assetName release];
                                 [img release];

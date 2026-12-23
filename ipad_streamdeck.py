@@ -1536,7 +1536,10 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
 
             elif path == "/api/cider/queue_open":
                 def _push_q():
-                    q = CIDER_NP.get_queue(limit=15)
+                    def _on_art(ak, raw):
+                        if USB_BRIDGE is not None and raw:
+                            USB_BRIDGE.push_asset_img("cqart:" + ak, raw)
+                    q = CIDER_NP.get_queue(limit=15, on_art_ready=_on_art)
                     if USB_BRIDGE is not None:
                         USB_BRIDGE.push_cider_queue(q)
                 threading.Thread(target=_push_q, daemon=True).start()
@@ -2152,7 +2155,10 @@ def _init_usb_bridge():
                     USB_BRIDGE.push_widgets()
                     if new_art:
                         USB_BRIDGE.push_artwork(new_art)
-            q = CIDER_NP.get_queue(limit=15)
+            def _on_art(ak, raw):
+                if USB_BRIDGE is not None and raw:
+                    USB_BRIDGE.push_asset_img("cqart:" + ak, raw)
+            q = CIDER_NP.get_queue(limit=15, on_art_ready=_on_art)
             if USB_BRIDGE is not None:
                 USB_BRIDGE.push_cider_queue(q)
         threading.Thread(target=_run, daemon=True).start()

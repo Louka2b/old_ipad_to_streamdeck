@@ -326,6 +326,13 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_CIDER_QUEUE, json.dumps(queue_dict).encode("utf-8"))
 
+    def push_asset_img(self, asset_key, raw_bytes):
+        if not self.connected or not raw_bytes or asset_key in self._sent_app_icons:
+            return
+        name_b = asset_key.encode("utf-8")
+        if self.send_frame(MSG_ASSET_IMG, struct.pack(">H", len(name_b)) + name_b + raw_bytes):
+            self._sent_app_icons.add(asset_key)
+
     def push_open_overlay(self, overlay_id):
         if not self.connected:
             return

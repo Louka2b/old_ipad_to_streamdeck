@@ -933,8 +933,40 @@ try {
                 pass
         return False
 
-    def get_queue(self, limit=15):
-        """Fetch current + upcoming songs from Cider 4 v2 queue API."""
+    _queue_art_cache = {}
+    _queue_art_fetching = set()
+
+    @classmethod
+    def _fetch_queue_art_async(cls, art_key, url, on_ready=None):
+        if not art_key or not url or art_key in cls._queue_art_cache or art_key in cls._queue_art_fetching:
+            return
+        cls._queue_art_fetching.add(art_key)
+
+        def _run():
+            try:
+                small_url = re.sub(r"\{w\}x\{h\}", "100x100", url)
+                small_url = re.sub(r"\d+x\d+bb\.(png|jpg|webp)", "100x100bb.jpg", small_url)
+                req = urllib.request.Request(small_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=3.5) as r:
+                    raw = r.read()
+                if HAS_PIL:
+                    im = Image.open(io.BytesIO(raw)).convert("RGB")
+                    im.thumbnail((48, 48), Image.BILINEAR)
+                    buf = io.BytesIO()
+                    im.save(buf, format="JPEG", quality=82, optimize=False)
+                    raw = buf.getvalue()
+                cls._queue_art_cache[art_key] = raw
+                if on_ready:
+                    on_ready(art_key, raw)
+            except Exception:
+                cls._queue_art_cache[art_key] = b""
+            finally:
+                cls._queue_art_fetching.discard(art_key)
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def get_queue(self, limit=15, on_art_ready=None):
+        """Fetch current + upcoming songs from Cider 4 v2 queue API with async album covers."""
         hdrs = self._headers()
         pos = 0
         total = 0
@@ -968,12 +1000,24 @@ try {
                 if dur_ms > 0:
                     sec = dur_ms // 1000
                     dur_str = f"{sec // 60}:{sec % 60:02d}"
+                art_url = ((attrs.get("artwork") or {}).get("url") or "").strip()
+                art_key = ""
+                if art_url:
+                    import hashlib
+                    art_key = hashlib.md5(art_url.encode("utf-8", "ignore")).hexdigest()[:10]
+                    cached = self._queue_art_cache.get(art_key)
+                    if cached:
+                        if on_art_ready:
+                            on_art_ready(art_key, cached)
+                    else:
+                        self._fetch_queue_art_async(art_key, art_url, on_ready=on_art_ready)
                 idx = offset + i
                 items.append({
                     "index": idx,
                     "title": str(name)[:70],
                     "artist": str(artist)[:55],
                     "duration": dur_str,
+                    "artKey": art_key,
                     "current": (idx == pos),
                 })
         except Exception:
