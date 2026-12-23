@@ -352,40 +352,6 @@ class OpenDeckBridge:
         finally:
             client.close()
 
-    def _apply_boot_os_icon(self, ctx, settings):
-        if not ctx:
-            return
-        lbl = str((settings or {}).get("bootLabel") or "").lower()
-        bid = str((settings or {}).get("bootId") or "").lower()
-        if not bid or bid == "ask":
-            fname = "os_generic.png"
-        elif "windows" in lbl:
-            fname = "windows.png"
-        elif "fedora" in lbl:
-            fname = "fedora.png"
-        elif any(x in lbl for x in ("mac", "apple", "opencore", "osx")):
-            fname = "macos.png"
-        elif any(x in lbl for x in ("linux", "ubuntu", "arch", "debian", "refind", "grub", "mint", "manjaro", "nixos", "pop", "bazzite", "cachy", "steam", "endeavour")):
-            fname = "linux.png"
-        else:
-            fname = "os_generic.png"
-        icon_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons", fname)
-        if not os.path.isfile(icon_path):
-            return
-        try:
-            with open(icon_path, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode("ascii")
-            self.send_ws({
-                "event": "setImage",
-                "context": ctx,
-                "payload": {
-                    "image": "data:image/png;base64," + b64,
-                    "target": 0,
-                },
-            })
-        except Exception:
-            pass
-
     def run(self):
         self.ws = SimpleWSClient("127.0.0.1", self.port)
         self.ws.connect()
@@ -426,44 +392,23 @@ class OpenDeckBridge:
                 ev = msg.get("event")
                 if ev in ("setImage", "setBrightness"):
                     self._queue_bridge_event(msg)
-                elif ev in ("willAppear", "didReceiveSettings"):
-                    if msg.get("action") == "com.ipad.streamdeck.reboot_windows":
-                        st = (msg.get("payload") or {}).get("settings") or {}
-                        self._apply_boot_os_icon(msg.get("context"), st)
-                elif ev == "sendToPlugin":
-                    p = msg.get("payload") or {}
-                    if p.get("type") == "updateOsIcon":
-                        ctx = p.get("actionContext") or msg.get("context")
-                        self._apply_boot_os_icon(ctx, p.get("settings") or {})
                 elif ev == "keyDown":
                     act = msg.get("action", "")
-                    settings = (msg.get("payload") or {}).get("settings") or {}
-                    if act == "com.ipad.streamdeck.reboot_windows":
-                        def _fire_boot(st=settings):
+                    ep = {
+                        "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
+                        "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",
+                        "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
+                        "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
+                        "com.ipad.streamdeck.lock": "/api/system/lock",
+                        "com.ipad.streamdeck.screens_off": "/api/system/screens_off",
+                    }.get(act)
+                    if ep:
+                        def _fire(path=ep):
                             try:
-                                if st.get("bootId"):
-                                    http_post_json("/api/system/reboot_os", st, timeout=2)
-                                else:
-                                    http_post_json("/api/system/reboot_windows", {}, timeout=2)
+                                http_post_json(path, {}, timeout=2)
                             except Exception:
                                 pass
-                        threading.Thread(target=_fire_boot, daemon=True).start()
-                    else:
-                        ep = {
-                            "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
-                            "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",
-                            "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
-                            "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
-                            "com.ipad.streamdeck.lock": "/api/system/lock",
-                            "com.ipad.streamdeck.screens_off": "/api/system/screens_off",
-                        }.get(act)
-                        if ep:
-                            def _fire(path=ep):
-                                try:
-                                    http_post_json(path, {}, timeout=2)
-                                except Exception:
-                                    pass
-                            threading.Thread(target=_fire, daemon=True).start()
+                        threading.Thread(target=_fire, daemon=True).start()
         finally:
             self.running = False
             with self._ev_cond:

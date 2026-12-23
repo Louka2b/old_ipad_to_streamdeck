@@ -77,21 +77,6 @@
       ]
     },
     {
-      "UUID": "com.ipad.streamdeck.reboot_windows",
-      "Name": "Redemarrer sur un OS (iPad)",
-      "Icon": "icons/windows",
-      "PropertyInspectorPath": "pi/boot_os.html",
-      "Tooltip": "Choisis l'OS UEFI dans les parametres du bouton pour redemarrer dessus en 1 clic",
-      "Controllers": ["Keypad"],
-      "States": [
-        {
-          "Image": "icons/windows",
-          "Title": "",
-          "ShowTitle": false
-        }
-      ]
-    },
-    {
       "UUID": "com.ipad.streamdeck.screens_off",
       "Name": "Eteindre les ecrans (iPad)",
       "Icon": "icons/screens_off",

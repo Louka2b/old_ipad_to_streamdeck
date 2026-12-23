@@ -1352,8 +1352,6 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     if not fn.startswith("."):
                         files.append("/assets/" + fn)
             self._send_json({"ok": True, "assets": files})
-        elif path == "/api/system/boot_entries":
-            self._send_json({"ok": True, "entries": _read_boot_entries()})
         elif path.startswith("/download/"):
             fn = os.path.basename(path[len("/download/"):])
             full = os.path.join(BASE_DIR, "dist", fn)
@@ -1537,29 +1535,6 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_shutdown_prompt()
                 self._send_json({"ok": True})
 
-            elif path == "/api/system/reboot_windows":
-                def _push_boots():
-                    entries = _read_boot_entries()
-                    if USB_BRIDGE is not None:
-                        USB_BRIDGE.push_boot_entries({"entries": entries})
-                threading.Thread(target=_push_boots, daemon=True).start()
-                self._send_json({"ok": True})
-
-            elif path == "/api/system/reboot_os":
-                data = self._read_json_body()
-                boot_id = str(data.get("bootId", "")).strip()
-                if not boot_id or boot_id == "ask":
-                    def _push_boots():
-                        entries = _read_boot_entries()
-                        if USB_BRIDGE is not None:
-                            USB_BRIDGE.push_boot_entries({"entries": entries})
-                    threading.Thread(target=_push_boots, daemon=True).start()
-                else:
-                    def _do_boot():
-                        _reboot_to_boot_id(boot_id)
-                    threading.Thread(target=_do_boot, daemon=True).start()
-                self._send_json({"ok": True})
-
             elif path == "/api/system/lock":
                 def _do_lock():
                     if IS_WINDOWS:
@@ -1682,85 +1657,6 @@ def _queue_monitor_vcp(bus, vcp, val):
     with _monitor_cond:
         _monitor_pending[(int(bus), int(vcp))] = int(val)
         _monitor_cond.notify_all()
-
-
-def _read_boot_entries():
-    """Dynamically list all real UEFI OS boot entries on this PC (Linux efibootmgr / Windows bcdedit)."""
-    entries = []
-    if IS_WINDOWS:
-        try:
-            out = subprocess.check_output(
-                ["bcdedit", "/enum", "firmware"],
-                stderr=subprocess.DEVNULL, timeout=2.5, creationflags=0x08000000
-            ).decode("utf-8", "replace")
-            cur_id = None
-            cur_desc = None
-            for line in out.splitlines():
-                s = line.strip()
-                if s.lower().startswith("identifier"):
-                    if cur_id and cur_desc:
-                        low = cur_desc.lower()
-                        if not any(x in low for x in ("pxe", "http", "ipv4", "ipv6", "network")):
-                            entries.append({"id": cur_id, "label": cur_desc, "current": False})
-                    cur_id = s.split(None, 1)[1].strip() if len(s.split(None, 1)) > 1 else None
-                    cur_desc = None
-                elif s.lower().startswith("description"):
-                    cur_desc = s.split(None, 1)[1].strip() if len(s.split(None, 1)) > 1 else None
-            if cur_id and cur_desc:
-                low = cur_desc.lower()
-                if not any(x in low for x in ("pxe", "http", "ipv4", "ipv6", "network")):
-                    entries.append({"id": cur_id, "label": cur_desc, "current": False})
-        except Exception:
-            pass
-        if not entries:
-            entries.append({"id": "reboot", "label": "Redemarrer le PC (UEFI / Dual-Boot)", "current": False})
-        return entries
-
-    try:
-        out = subprocess.check_output(["efibootmgr"], stderr=subprocess.DEVNULL, timeout=2.0).decode("utf-8", "replace")
-        cur = ""
-        m_cur = re.search(r"BootCurrent:\s*([0-9A-Fa-f]{4})", out)
-        if m_cur:
-            cur = m_cur.group(1).upper()
-        for line in out.splitlines():
-            m = re.match(r"^Boot([0-9A-Fa-f]{4})\*?\s+([^\t]+)", line)
-            if not m:
-                continue
-            bid = m.group(1).upper()
-            label = m.group(2).strip()
-            low = label.lower()
-            if any(x in low for x in ("uefi: http", "uefi: pxe", "ipv4", "ipv6", "pxe boot")):
-                continue
-            entries.append({"id": bid, "label": label, "current": (bid == cur)})
-    except Exception:
-        pass
-    return entries
-
-
-def _reboot_to_boot_id(boot_id):
-    if IS_WINDOWS:
-        if boot_id and boot_id != "reboot":
-            subprocess.run(["bcdedit", "/set", "{fwbootmgr}", "bootsequence", boot_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
-            subprocess.run(["bcdedit", "/set", "{fwbootmgr}", "displayorder", boot_id, "/addfirst"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
-        win_backend.system_power("reboot")
-    else:
-        efibin = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
-        bid = str(boot_id).upper()
-        if re.match(r"^[0-9A-F]{4}$", bid):
-            # 1. Set BootNext (standard UEFI)
-            r1 = subprocess.run(["sudo", "-n", efibin, "-n", bid], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3.0)
-            # 2. Also move target to #1 in BootOrder (fixes Gigabyte AM4 BIOSes that ignore BootNext!)
-            try:
-                out = subprocess.check_output([efibin], stderr=subprocess.DEVNULL, timeout=2.0).decode("utf-8", "replace")
-                m = re.search(r"BootOrder:\s*([0-9A-Fa-f,]+)", out)
-                if m:
-                    order = [x.strip().upper() for x in m.group(1).split(",") if x.strip()]
-                    new_order = [bid] + [x for x in order if x != bid]
-                    r2 = subprocess.run(["sudo", "-n", efibin, "-o", ",".join(new_order)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=3.0)
-                    print(f"[Boot] efibootmgr -n {bid} (rc={r1.returncode}) + -o {','.join(new_order[:4])} (rc={r2.returncode})", flush=True)
-            except Exception as e:
-                print(f"[Boot] efibootmgr error: {e}", flush=True)
-        subprocess.run(["systemctl", "reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _init_usb_bridge():
@@ -2309,9 +2205,6 @@ def _init_usb_bridge():
                         subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+v"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
                 threading.Thread(target=_do_paste, daemon=True).start()
 
-    def _on_boot_select(boot_id):
-        threading.Thread(target=lambda: _reboot_to_boot_id(boot_id), daemon=True).start()
-
     def _on_cider_jump(idx):
         def _run():
             if idx != 0xFFFFFFFF:
@@ -2354,7 +2247,6 @@ def _init_usb_bridge():
         "on_term_in": _on_term_in,
         "on_clipboard_select": _on_clipboard_select,
         "on_cider_jump": _on_cider_jump,
-        "on_boot_select": _on_boot_select,
     })
     USB_BRIDGE.start()
 
@@ -2433,27 +2325,7 @@ def _ipad_audio_streamer_loop():
             time.sleep(1.0)
 
 
-def _restore_default_boot_order_linux():
-    """Ensure Fedora stays #1 in UEFI BootOrder (e.g. after a one-shot boot to another OS)."""
-    if IS_WINDOWS:
-        return
-    try:
-        efibin = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
-        out = subprocess.check_output([efibin], stderr=subprocess.DEVNULL, timeout=2.0).decode("utf-8", "replace")
-        m_fed = re.search(r"^Boot([0-9A-Fa-f]{4})\*?\s+Fedora", out, re.MULTILINE)
-        m_ord = re.search(r"BootOrder:\s*([0-9A-Fa-f,]+)", out)
-        if m_fed and m_ord:
-            fed_id = m_fed.group(1).upper()
-            order = [x.strip().upper() for x in m_ord.group(1).split(",") if x.strip()]
-            if order and order[0] != fed_id:
-                new_order = [fed_id] + [x for x in order if x != fed_id]
-                subprocess.run(["sudo", "-n", efibin, "-o", ",".join(new_order)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
-    except Exception:
-        pass
-
-
 def main():
-    threading.Thread(target=_restore_default_boot_order_linux, daemon=True).start()
     try:
         cfg = load_config()
         OPENDECK.sync_device_from_config(cfg)
