@@ -11,7 +11,11 @@
     - Demarre le serveur immediatement
 #>
 
-$ErrorActionPreference = "Stop"
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$($MyInvocation.MyCommand.Path)`""
+    exit
+}
+$ErrorActionPreference = "Continue"
 $RepoDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 Write-Host "=====================================================" -ForegroundColor Cyan
@@ -21,7 +25,7 @@ Write-Host "=====================================================" -ForegroundCo
 # 0. Installer les programmes de base via winget (si disponible)
 if (Get-Command winget -ErrorAction SilentlyContinue) {
     Write-Host "[0/7] Installation des programmes de base via winget..." -ForegroundColor Yellow
-    foreach ($id in @("Python.Python.3.12","Git.Git","Apple.AppleMobileDeviceSupport")) {
+    foreach ($id in @("Python.Python.3.12","Git.Git","Apple.AppleMobileDeviceSupport","nekename.OpenDeck","LibreHardwareMonitor.LibreHardwareMonitor")) {
         winget install --id $id -e --silent --accept-package-agreements --accept-source-agreements
     }
     $env:Path = [Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Environment]::GetEnvironmentVariable("Path","User")
@@ -109,6 +113,33 @@ try {
     New-NetFirewallRule -DisplayName "iPad Stream Deck" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow -ErrorAction SilentlyContinue | Out-Null
 } catch {}
 
+
+# 8. Bonus : autostart OpenDeck, LibreHardwareMonitor (admin), iPad en veille a l'arret du PC
+$startupDir2 = [Environment]::GetFolderPath("CommonStartup")
+$od = Get-ChildItem "$env:LOCALAPPDATA\\OpenDeck","$env:ProgramFiles\\OpenDeck","${env:ProgramFiles(x86)}\\OpenDeck" -Filter "*.exe" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^(opendeck|OpenDeck)\.exe$" } | Select-Object -First 1
+if ($od) {
+    $ws = New-Object -ComObject WScript.Shell
+    $lnk = $ws.CreateShortcut((Join-Path $startupDir2 "OpenDeck.lnk"))
+    $lnk.TargetPath = $od.FullName; $lnk.Save()
+    Write-Host "    -> OpenDeck en autostart" -ForegroundColor Green
+}
+$lhm = Get-ChildItem "$env:LOCALAPPDATA\\Microsoft\\WinGet\\Packages","$env:ProgramFiles" -Recurse -Filter "LibreHardwareMonitor.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($lhm) {
+    $a = New-ScheduledTaskAction -Execute $lhm.FullName
+    $t = New-ScheduledTaskTrigger -AtLogOn
+    $pr = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest
+    Register-ScheduledTask -TaskName "LibreHardwareMonitor" -Action $a -Trigger $t -Principal $pr -Force | Out-Null
+    Start-Process $lhm.FullName
+    Write-Host "    -> LibreHardwareMonitor en autostart (admin)" -ForegroundColor Green
+}
+# iPad en veille quand le PC s'eteint / redemarre (evenement 1074)
+$xml = '<QueryList><Query Id="0" Path="System"><Select Path="System">*[System[Provider[@Name=''User32''] and EventID=1074]]</Select></Query></QueryList>'
+$cls = Get-CimClass -ClassName MSFT_TaskEventTrigger -Namespace Root/Microsoft/Windows/TaskScheduler
+$trg = New-CimInstance -CimClass $cls -ClientOnly -Property @{ Enabled = $true; Subscription = $xml }
+$sa = New-ScheduledTaskAction -Execute $exe -Argument "`"$powerPy`" sleep" -WorkingDirectory $RepoDir
+Register-ScheduledTask -TaskName "iPadStreamDeck-Sleep" -Action $sa -Trigger $trg -User $env:USERNAME -Force | Out-Null
+Write-Host "    -> iPad mis en veille a l'extinction du PC" -ForegroundColor Green
+
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Green
 Write-Host "  INSTALLATION TERMINEE !" -ForegroundColor Green
@@ -120,3 +151,4 @@ Write-Host "=====================================================" -ForegroundCo
 # Lancer le serveur maintenant en arriere-plan
 Start-Process -FilePath $exe -ArgumentList "`"$serverPy`"" -WorkingDirectory $RepoDir -WindowStyle Hidden
 Write-Host "Serveur iPad Stream Deck demarre ! (Studio: http://127.0.0.1:8765/studio)" -ForegroundColor Cyan
+Read-Host "Termine - appuie sur Entree pour fermer"
