@@ -137,6 +137,8 @@ class OpenDeckState:
         with self.cond:
             self.connected = True
             self.last_seen = time.time()
+            if not self.images_raw and not any(e.get("event") == "rerenderImages" for e in self.pending_events):
+                self.pending_events.append({"event": "rerenderImages"})
             if not self.pending_events:
                 self.cond.wait(timeout=timeout)
             self.last_seen = time.time()
