@@ -401,6 +401,7 @@ class OpenDeckBridge:
                         "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
                         "com.ipad.streamdeck.lock": "/api/system/lock",
                         "com.ipad.streamdeck.reboot_windows": "/api/system/reboot_windows",
+                        "com.ipad.streamdeck.screens_off": "/api/system/screens_off",
                     }.get(act)
                     if ep:
                         def _fire(path=ep):

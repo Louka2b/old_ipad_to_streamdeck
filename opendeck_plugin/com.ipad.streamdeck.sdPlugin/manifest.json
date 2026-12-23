@@ -89,6 +89,20 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.screens_off",
+      "Name": "Eteindre les ecrans (iPad)",
+      "Icon": "icons/screens_off",
+      "Tooltip": "Met en veille les 3 ecrans du PC sans verrouiller ni eteindre (Linux & Windows)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/screens_off",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [

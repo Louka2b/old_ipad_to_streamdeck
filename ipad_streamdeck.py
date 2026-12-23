@@ -1555,6 +1555,26 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 threading.Thread(target=_do_lock, daemon=True).start()
                 self._send_json({"ok": True})
 
+            elif path == "/api/system/screens_off":
+                def _do_screens_off():
+                    time.sleep(0.25)
+                    if IS_WINDOWS:
+                        try:
+                            import ctypes
+                            # HWND_BROADCAST=0xFFFF, WM_SYSCOMMAND=0x0112, SC_MONITORPOWER=0xF170, POWER_OFF=2
+                            ctypes.windll.user32.SendMessageW(0xFFFF, 0x0112, 0xF170, 2)
+                        except Exception:
+                            pass
+                    else:
+                        if shutil.which("kscreen-doctor"):
+                            subprocess.run(["kscreen-doctor", "--dpms", "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+                        elif shutil.which("qdbus6"):
+                            subprocess.run(["qdbus6", "org.kde.kglobalaccel", "/component/org_kde_powerdevil", "invokeShortcut", "Turn Off Screen"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+                        elif shutil.which("xset"):
+                            subprocess.run(["xset", "dpms", "force", "off"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+                threading.Thread(target=_do_screens_off, daemon=True).start()
+                self._send_json({"ok": True})
+
             elif path == "/api/cider/queue_open":
                 def _push_q():
                     def _on_art(ak, raw):
