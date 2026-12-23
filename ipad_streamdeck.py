@@ -119,6 +119,7 @@ class OpenDeckState:
         self.pending_events = []
         self.current_profile = "Default"
         self._optimistic_until = 0.0
+        self._optimistic_cleared = True
         self._profile_meta_cache = {}  # profile -> (mtime, switch_targets, active_slots)
         self.scene_snapshots = {}      # profile -> {int(pos): raw_bytes}
         self._snap_dirty = False
@@ -226,13 +227,14 @@ class OpenDeckState:
             target = targets.get(int(pos))
             if not target or target == self.current_profile:
                 return
-            self.current_profile = target
             snap = self.scene_snapshots.get(target)
             if not snap:
                 return
+            self.current_profile = target
             _, active_slots = self._get_profile_meta(target)
             total_slots = max(1, int(self.device.get("rows", 3)) * int(self.device.get("columns", 5)))
-            self._optimistic_until = now + 1.4
+            self._optimistic_until = now + 1.5
+            self._optimistic_cleared = False
             self.images_raw.clear()
             self.image_hashes.clear()
             self.image_raw_hashes.clear()
@@ -319,8 +321,11 @@ class OpenDeckState:
                     img = msg.get("image")
                     if pos is None and img is None:
                         if time.time() < self._optimistic_until:
-                            # Suppress blank-flash CLEAR during instant optimistic scene replay!
+                            # OpenDeck has now switched to the target profile!
+                            # Accept subsequent setImage events, but suppress blank-flash CLEAR.
+                            self._optimistic_cleared = True
                             continue
+                        self._optimistic_cleared = True
                         self.current_profile = self._read_selected_profile()
                         if self.images_raw:
                             self.images_raw.clear()
@@ -331,6 +336,10 @@ class OpenDeckState:
                             changed = True
                         usb_actions.append(("clear", None, None))
                     elif pos is not None:
+                        if time.time() < self._optimistic_until and not self._optimistic_cleared:
+                            # Ignore trailing setImage from the OLD scene (e.g. clicked key re-render)
+                            # until OpenDeck sends CLEAR for the new scene!
+                            continue
                         key = str(pos)
                         if img:
                             h = hashlib.blake2b(img.encode("latin1", "ignore"), digest_size=16).digest()

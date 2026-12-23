@@ -3404,6 +3404,8 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     }
     UIButton *btn = [_odButtons objectForKey:key];
     if (btn) {
+        if (btn.highlighted) btn.highlighted = NO;
+        btn.layer.borderWidth = 2.0f;
         [btn setImage:img forState:UIControlStateNormal];
         btn.backgroundColor = img
             ? [UIColor colorWithRed:0.043f green:0.051f blue:0.071f alpha:1.0f]
