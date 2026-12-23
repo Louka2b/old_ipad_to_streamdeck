@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlparse
 from web_ipad import IPAD_HTML
 from web_studio import STUDIO_HTML
 from usb_bridge import USBDeckBridge
-from mixer_discord import DiscordVoiceClient, DiscordSoundboardMuter, CiderNowPlaying, read_mixer_apps, set_app_volume, get_cached_app_icons
+from mixer_discord import DiscordVoiceClient, DiscordSoundboardMuter, CiderNowPlaying, read_mixer_apps, set_app_volume, get_cached_app_icons, get_cached_discord_avatars
 
 try:
     from PIL import Image
@@ -1286,6 +1286,7 @@ def _init_usb_bridge():
         "get_artwork_bytes": lambda: CIDER_NP.art_bytes,
         "get_asset_bytes": _get_asset_bytes,
         "get_app_icons": get_cached_app_icons,
+        "get_discord_avatars": get_cached_discord_avatars,
         "on_od_key": _on_od_key,
         "on_trigger": _on_trigger,
         "on_volume": _on_volume,

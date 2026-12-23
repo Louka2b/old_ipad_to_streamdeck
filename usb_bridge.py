@@ -175,17 +175,30 @@ class USBDeckBridge:
                         self.send_frame(MSG_ASSET_IMG, struct.pack(">H", len(name_b)) + name_b + data)
 
     def _push_missing_app_icons(self):
-        if not self.connected or "get_app_icons" not in self.cb:
+        if not self.connected:
             return
-        try:
-            icons = self.cb["get_app_icons"]()
-            for key, raw in icons.items():
-                if raw and key not in self._sent_app_icons:
-                    name_b = ("appicon:" + key).encode("utf-8")
-                    if self.send_frame(MSG_ASSET_IMG, struct.pack(">H", len(name_b)) + name_b + raw):
-                        self._sent_app_icons.add(key)
-        except Exception:
-            pass
+        if "get_app_icons" in self.cb:
+            try:
+                icons = self.cb["get_app_icons"]()
+                for key, raw in icons.items():
+                    akey = "appicon:" + key
+                    if raw and akey not in self._sent_app_icons:
+                        name_b = akey.encode("utf-8")
+                        if self.send_frame(MSG_ASSET_IMG, struct.pack(">H", len(name_b)) + name_b + raw):
+                            self._sent_app_icons.add(akey)
+            except Exception:
+                pass
+        if "get_discord_avatars" in self.cb:
+            try:
+                avatars = self.cb["get_discord_avatars"]()
+                for uid, raw in avatars.items():
+                    akey = "dcavatar:" + uid
+                    if raw and akey not in self._sent_app_icons:
+                        name_b = akey.encode("utf-8")
+                        if self.send_frame(MSG_ASSET_IMG, struct.pack(">H", len(name_b)) + name_b + raw):
+                            self._sent_app_icons.add(akey)
+            except Exception:
+                pass
 
     def push_widgets(self):
         if not self.connected:

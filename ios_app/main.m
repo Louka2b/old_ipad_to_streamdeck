@@ -963,25 +963,63 @@ static float parseWidgetPercent(NSString *val) {
     }
 
     CGFloat y = 0;
-    CGFloat rowH = 74.0f;
+    CGFloat rowH = 76.0f;
     UIColor *cardBg = [UIColor colorWithRed:0.135f green:0.135f blue:0.215f alpha:1.0f];
 
     for (NSInteger i = 0; i < (NSInteger)[users count]; i++) {
         NSDictionary *u = [users objectAtIndex:i];
+        NSString *uid = [u objectForKey:@"id"] ?: @"";
         NSString *name = [u objectForKey:@"name"] ?: @"User";
         int vol = [[u objectForKey:@"volume"] intValue];
-        BOOL muted = [[u objectForKey:@"mute"] boolValue];
+        BOOL muted = [[u objectForKey:@"mute"] boolValue] || (vol == 0);
 
         UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
         card.backgroundColor = cardBg;
         card.opaque = YES;
         card.layer.cornerRadius = 12.0f;
 
-        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(12, 8, w - 140, 22)];
+        // Clickable circular Discord PP (avatar) — tap to mute + set volume to 0 (with red slash!)
+        UIButton *ppBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        ppBtn.frame = CGRectMake(10, 15, 46, 46);
+        ppBtn.tag = i;
+        ppBtn.backgroundColor = [UIColor colorWithRed:0.34f green:0.40f blue:0.95f alpha:1.0f];
+        ppBtn.layer.cornerRadius = 23.0f;
+        ppBtn.layer.masksToBounds = YES;
+        ppBtn.layer.borderWidth = muted ? 2.5f : 1.5f;
+        ppBtn.layer.borderColor = muted
+            ? [UIColor colorWithRed:0.92f green:0.22f blue:0.22f alpha:1.0f].CGColor
+            : [UIColor colorWithRed:0.45f green:0.42f blue:0.75f alpha:1.0f].CGColor;
+        UIImage *avatarImg = ([uid length] > 0)
+            ? [_assetImages objectForKey:[@"dcavatar:" stringByAppendingString:uid]]
+            : nil;
+        if (avatarImg) {
+            [ppBtn setImage:avatarImg forState:UIControlStateNormal];
+            ppBtn.imageView.contentMode = UIViewContentModeScaleAspectFill;
+            ppBtn.imageView.alpha = muted ? 0.45f : 1.0f;
+        } else {
+            NSString *initial = ([name length] > 0) ? [[name substringToIndex:1] uppercaseString] : @"?";
+            ppBtn.titleLabel.font = [UIFont boldSystemFontOfSize:18.0f];
+            [ppBtn setTitle:initial forState:UIControlStateNormal];
+            [ppBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        }
+        if (muted) {
+            UIView *slash = [[UIView alloc] initWithFrame:CGRectMake(-4, 21, 54, 4)];
+            slash.backgroundColor = [UIColor colorWithRed:0.95f green:0.22f blue:0.22f alpha:1.0f];
+            slash.userInteractionEnabled = NO;
+            slash.transform = CGAffineTransformMakeRotation(-0.785398f);
+            [ppBtn addSubview:slash];
+            [slash release];
+        }
+        [ppBtn addTarget:self action:@selector(onDiscordUserMuteTap:) forControlEvents:UIControlEventTouchDown];
+        [card addSubview:ppBtn];
+
+        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 8, w - 196, 22)];
         nLbl.backgroundColor = cardBg;
         nLbl.opaque = YES;
         nLbl.font = [UIFont boldSystemFontOfSize:14.0f];
-        nLbl.textColor = [UIColor whiteColor];
+        nLbl.textColor = muted
+            ? [UIColor colorWithRed:0.60f green:0.58f blue:0.68f alpha:1.0f]
+            : [UIColor whiteColor];
         nLbl.text = name;
         [card addSubview:nLbl];
         [nLbl release];
@@ -992,7 +1030,9 @@ static float parseWidgetPercent(NSString *val) {
         vLbl.opaque = YES;
         vLbl.textAlignment = UITextAlignmentRight;
         vLbl.font = [UIFont boldSystemFontOfSize:13.0f];
-        vLbl.textColor = [UIColor colorWithRed:0.75f green:0.65f blue:1.0f alpha:1.0f];
+        vLbl.textColor = muted
+            ? [UIColor colorWithRed:0.95f green:0.32f blue:0.32f alpha:1.0f]
+            : [UIColor colorWithRed:0.75f green:0.65f blue:1.0f alpha:1.0f];
         vLbl.text = muted ? @"MUTE" : [NSString stringWithFormat:@"%d%%", vol];
         [card addSubview:vLbl];
         [vLbl release];
@@ -1009,7 +1049,7 @@ static float parseWidgetPercent(NSString *val) {
         [mBtn addTarget:self action:@selector(onDiscordUserMuteTap:) forControlEvents:UIControlEventTouchDown];
         [card addSubview:mBtn];
 
-        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(12, 38, w - 24, 28)];
+        UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(66, 40, w - 78, 28)];
         sl.tag = i;
         sl.minimumValue = 0.0f;
         sl.maximumValue = 200.0f;
@@ -2187,6 +2227,8 @@ static int recv_exact(int fd, void *buf, size_t n) {
                                 [_assetImages setObject:img forKey:assetName];
                                 if ([assetName hasPrefix:@"appicon:"]) {
                                     [self rebuildMixerAppsUI];
+                                } else if ([assetName hasPrefix:@"dcavatar:"]) {
+                                    [self rebuildDiscordVoiceUI];
                                 }
                                 [assetName release];
                                 [img release];

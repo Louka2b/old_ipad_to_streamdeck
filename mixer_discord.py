@@ -309,8 +309,46 @@ def set_app_volume(app_id, volume_pct, toggle_mute=False):
 
 
 # ---------------------------------------------------------------------------
-# 2. Discord Voice Channel Participants (Local RPC IPC)
+# 2. Discord Voice Channel Participants (Local RPC IPC) + Avatar Cache
 # ---------------------------------------------------------------------------
+_discord_avatar_cache = {}
+_discord_avatar_fetching = set()
+
+
+def _fetch_discord_avatar_async(uid, avatar_hash):
+    if uid in _discord_avatar_cache or uid in _discord_avatar_fetching:
+        return
+    _discord_avatar_fetching.add(uid)
+
+    def _run():
+        try:
+            if avatar_hash:
+                url = f"https://cdn.discordapp.com/avatars/{uid}/{avatar_hash}.png?size=64"
+            else:
+                idx = (int(uid) >> 22) % 6 if uid.isdigit() else 0
+                url = f"https://cdn.discordapp.com/embed/avatars/{idx}.png"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=4.0) as r:
+                raw = r.read()
+            if HAS_PIL:
+                im = Image.open(io.BytesIO(raw)).convert("RGBA")
+                im.thumbnail((48, 48), Image.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG", optimize=True)
+                raw = buf.getvalue()
+            _discord_avatar_cache[uid] = raw
+        except Exception:
+            _discord_avatar_cache[uid] = b""
+        finally:
+            _discord_avatar_fetching.discard(uid)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def get_cached_discord_avatars():
+    return {k: v for k, v in _discord_avatar_cache.items() if v}
+
+
 class DiscordVoiceClient:
     def __init__(self):
         self.lock = threading.Lock()
@@ -319,6 +357,7 @@ class DiscordVoiceClient:
         self.last_connect_try = 0.0
         self.channel_name = ""
         self.users = []
+        self.saved_vols = {}
 
     def _find_ipc_path(self):
         runtime = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
@@ -426,6 +465,7 @@ class DiscordVoiceClient:
                             continue
                         name = vs.get("nick") or u.get("global_name") or u.get("username") or uid
                         vol = int(round(float(vs.get("volume", 100))))
+                        _fetch_discord_avatar_async(uid, u.get("avatar"))
                         out_users.append({
                             "id": uid,
                             "name": name,
@@ -444,21 +484,40 @@ class DiscordVoiceClient:
             if not self._ensure_connected():
                 return
             try:
-                args = {"user_id": str(user_id)}
+                uid = str(user_id)
+                args = {"user_id": uid}
                 if toggle_mute:
                     cur_mute = False
+                    cur_vol = 100
+                    target_u = None
                     for u in self.users:
-                        if u["id"] == str(user_id):
-                            cur_mute = u["mute"]
-                            u["mute"] = not cur_mute
+                        if u["id"] == uid:
+                            target_u = u
+                            cur_mute = bool(u["mute"])
+                            cur_vol = int(u["volume"])
                             break
-                    args["mute"] = not cur_mute
+                    if (not cur_mute) and cur_vol > 0:
+                        self.saved_vols[uid] = cur_vol
+                        new_mute = True
+                        new_vol = 0
+                    else:
+                        new_mute = False
+                        new_vol = self.saved_vols.get(uid, 100) or 100
+                    if target_u is not None:
+                        target_u["mute"] = new_mute
+                        target_u["volume"] = new_vol
+                    args["mute"] = new_mute
+                    args["volume"] = new_vol
                 elif volume is not None:
                     v = max(0, min(200, int(volume)))
+                    if v > 0:
+                        self.saved_vols[uid] = v
                     args["volume"] = v
+                    args["mute"] = (v == 0)
                     for u in self.users:
-                        if u["id"] == str(user_id):
+                        if u["id"] == uid:
                             u["volume"] = v
+                            u["mute"] = (v == 0)
                             break
                 self._send(1, {"cmd": "SET_USER_VOICE_SETTINGS", "args": args, "nonce": str(uuid.uuid4())})
                 self._recv()
