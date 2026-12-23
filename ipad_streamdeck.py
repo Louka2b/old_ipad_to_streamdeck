@@ -563,6 +563,47 @@ def _unload_ipad_null_sink():
         pass
 
 
+def _ensure_none_null_sink():
+    """Create a silent null sink when 'Aucune sortie' is selected — NEVER mutes any real device!"""
+    if IS_WINDOWS or not shutil.which("pactl"):
+        return
+    try:
+        out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "ipad_none_sink":
+                return
+        subprocess.check_output(
+            [
+                "pactl", "load-module", "module-null-sink",
+                "sink_name=ipad_none_sink",
+                "sink_properties=device.description=Aucune_sortie",
+            ],
+            stderr=subprocess.DEVNULL, timeout=2.0
+        )
+        for _ in range(10):
+            time.sleep(0.05)
+            out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+            if any(len(l.split()) >= 2 and l.split()[1] == "ipad_none_sink" for l in out.splitlines()):
+                break
+    except Exception:
+        pass
+
+
+def _unload_none_null_sink():
+    if IS_WINDOWS or not shutil.which("pactl"):
+        return
+    try:
+        out = subprocess.check_output(["pactl", "list", "short", "modules"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
+        for line in out.splitlines():
+            if "module-null-sink" in line and "sink_name=ipad_none_sink" in line:
+                mid = line.split()[0]
+                if mid.isdigit():
+                    subprocess.run(["pactl", "unload-module", mid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+    except Exception:
+        pass
+
+
 def _read_audio_sinks():
     if IS_WINDOWS:
         return win_backend.read_audio_sinks()
@@ -583,7 +624,8 @@ def _read_audio_sinks():
             if "ipad_speaker" in low:
                 return False
             return (
-                ("audio_duplique_casque" in low)
+                ("ipad_none_sink" in low)
+                or ("audio_duplique_casque" in low)
                 or ("sortie virtuelle" in low)
                 or ("as-aftmm" in low)
                 or ("raop_sink" in low)
@@ -611,14 +653,7 @@ def _read_audio_sinks():
             sinks.append({"name": "ipad_speaker", "label": "iPad 1 (Haut-parleur)", "active": False})
 
         global _audio_none_active
-        if _audio_none_active:
-            if any(sk.get("name") == "ipad_speaker" and sk.get("active") for sk in sinks):
-                _audio_none_active = False
-            elif any(sk.get("active") for sk in sinks) and not _is_sink_muted():
-                _audio_none_active = False
-        if _audio_none_active:
-            for sk in sinks:
-                sk["active"] = False
+        _audio_none_active = (default_sink == "ipad_none_sink")
         none_active = _audio_none_active or (not any(sk.get("active") for sk in sinks))
         sinks.append({"name": "none", "label": "Aucune sortie (Rien)", "active": none_active})
         return sinks[:6]
@@ -638,21 +673,14 @@ def _set_default_audio_sink(sink_name):
         if sink_name == "none":
             _audio_none_active = True
             _unload_ipad_null_sink()
-            if shutil.which("wpctl"):
-                subprocess.run(["wpctl", "clear-default", "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
-            try:
-                out = subprocess.check_output(["pactl", "list", "short", "sinks"], stderr=subprocess.DEVNULL, timeout=1.0).decode("utf-8", "replace")
-                for line in out.splitlines():
-                    if line.strip():
-                        subprocess.run(["pactl", "set-sink-mute", line.split()[0], "1"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
-            except Exception:
-                pass
-            _widget_cache["sinks"] = _read_audio_sinks()
-            return
-
-        _audio_none_active = False
-        if sink_name == "ipad_speaker":
-            _ensure_ipad_null_sink()
+            _ensure_none_null_sink()
+            target_sink = "ipad_none_sink"
+        else:
+            _audio_none_active = False
+            _unload_none_null_sink()
+            if sink_name == "ipad_speaker":
+                _ensure_ipad_null_sink()
+            target_sink = sink_name
 
         # 1. Find numeric PipeWire node ID for wpctl + set default on both pactl and wpctl
         sinks_out = subprocess.check_output(
@@ -661,16 +689,16 @@ def _set_default_audio_sink(sink_name):
         target_id = None
         for line in sinks_out.splitlines():
             parts = line.split()
-            if len(parts) >= 2 and parts[1] == sink_name:
+            if len(parts) >= 2 and parts[1] == target_sink:
                 target_id = parts[0]
                 break
 
-        subprocess.run(["pactl", "set-default-sink", sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+        subprocess.run(["pactl", "set-default-sink", target_sink], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
         if target_id and shutil.which("wpctl"):
             subprocess.run(["wpctl", "set-default", target_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
 
-        # 2. Ensure target sink is unmuted
-        subprocess.run(["pactl", "set-sink-mute", sink_name, "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
+        # 2. Ensure target sink is unmuted (NEVER mute any other device!)
+        subprocess.run(["pactl", "set-sink-mute", target_sink, "0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.8)
 
         # 3. Move ONLY real application streams (skip internal combine/loopback outputs!)
         si_out = subprocess.check_output(
@@ -682,15 +710,15 @@ def _set_default_audio_sink(sink_name):
             s = line.strip()
             if s.startswith("Sink Input #"):
                 if cur_id and not is_internal:
-                    subprocess.run(["pactl", "move-sink-input", cur_id, sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+                    subprocess.run(["pactl", "move-sink-input", cur_id, target_sink], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
                 cur_id = s.split("#", 1)[1].strip()
                 is_internal = False
             elif "Sortie Virtuelle Casque Separee" in s or "audio_duplique_casque" in s or "node.passive = \"true\"" in s:
                 is_internal = True
         if cur_id and not is_internal:
-            subprocess.run(["pactl", "move-sink-input", cur_id, sink_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
+            subprocess.run(["pactl", "move-sink-input", cur_id, target_sink], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.6)
 
-        if sink_name != "ipad_speaker":
+        if target_sink != "ipad_speaker":
             _unload_ipad_null_sink()
 
         _widget_cache["sinks"] = _read_audio_sinks()
