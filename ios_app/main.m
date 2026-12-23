@@ -230,7 +230,6 @@ static float parseWidgetPercent(NSString *val) {
     UIScrollView *_appsScroll;
     UIScrollView *_discordScroll;
     UILabel *_discordHeaderLbl;
-    UIButton *_sbMuteBtn;
     UIView *_bottomBar;
     UIView *_pillTrack;
     UIView *_pillThumb;
@@ -815,7 +814,7 @@ static float parseWidgetPercent(NSString *val) {
     [_mixerView addSubview:rightBox];
     [rightBox release];
 
-    _discordHeaderLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, colW - 156, 26)];
+    _discordHeaderLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, colW - 32, 26)];
     _discordHeaderLbl.backgroundColor = panelBg;
     _discordHeaderLbl.opaque = YES;
     _discordHeaderLbl.font = [UIFont boldSystemFontOfSize:15.0f];
@@ -823,16 +822,6 @@ static float parseWidgetPercent(NSString *val) {
     _discordHeaderLbl.text = @"Vocal Discord";
     [rightBox addSubview:_discordHeaderLbl];
     [_discordHeaderLbl release];
-
-    _sbMuteBtn = [[UIButton buttonWithType:UIButtonTypeCustom] retain];
-    _sbMuteBtn.frame = CGRectMake(colW - 134, 10, 120, 28);
-    _sbMuteBtn.backgroundColor = [UIColor colorWithRed:0.20f green:0.22f blue:0.32f alpha:1.0f];
-    _sbMuteBtn.layer.cornerRadius = 8.0f;
-    _sbMuteBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
-    [_sbMuteBtn setTitle:@"Soundboard ON" forState:UIControlStateNormal];
-    [_sbMuteBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [_sbMuteBtn addTarget:self action:@selector(onSoundboardMuteTap) forControlEvents:UIControlEventTouchDown];
-    [rightBox addSubview:_sbMuteBtn];
 
     _discordScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 46, colW - 24, colH - 58)];
     _discordScroll.backgroundColor = panelBg;
@@ -939,12 +928,6 @@ static float parseWidgetPercent(NSString *val) {
         _discordHeaderLbl.text = @"Vocal Discord";
     }
 
-    BOOL sbMuted = [[_discordVoice objectForKey:@"soundboardMuted"] boolValue];
-    _sbMuteBtn.backgroundColor = sbMuted
-        ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
-        : [UIColor colorWithRed:0.20f green:0.22f blue:0.32f alpha:1.0f];
-    [_sbMuteBtn setTitle:(sbMuted ? @"SB MUTE" : @"Soundboard ON") forState:UIControlStateNormal];
-
     if (![users isKindOfClass:[NSArray class]] || [users count] == 0) {
         UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(10, 40, w - 20, 60)];
         empty.backgroundColor = _discordScroll.backgroundColor;
@@ -1013,7 +996,7 @@ static float parseWidgetPercent(NSString *val) {
         [ppBtn addTarget:self action:@selector(onDiscordUserMuteTap:) forControlEvents:UIControlEventTouchDown];
         [card addSubview:ppBtn];
 
-        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 8, w - 196, 22)];
+        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 8, w - 134, 22)];
         nLbl.backgroundColor = cardBg;
         nLbl.opaque = YES;
         nLbl.font = [UIFont boldSystemFontOfSize:14.0f];
@@ -1024,7 +1007,7 @@ static float parseWidgetPercent(NSString *val) {
         [card addSubview:nLbl];
         [nLbl release];
 
-        UILabel *vLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 126, 8, 52, 22)];
+        UILabel *vLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 64, 8, 52, 22)];
         vLbl.tag = 900;
         vLbl.backgroundColor = cardBg;
         vLbl.opaque = YES;
@@ -1036,18 +1019,6 @@ static float parseWidgetPercent(NSString *val) {
         vLbl.text = muted ? @"MUTE" : [NSString stringWithFormat:@"%d%%", vol];
         [card addSubview:vLbl];
         [vLbl release];
-
-        UIButton *mBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        mBtn.frame = CGRectMake(w - 66, 6, 56, 26);
-        mBtn.tag = i;
-        mBtn.layer.cornerRadius = 7.0f;
-        mBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
-        mBtn.backgroundColor = muted
-            ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
-            : [UIColor colorWithRed:0.25f green:0.23f blue:0.40f alpha:1.0f];
-        [mBtn setTitle:(muted ? @"OFF" : @"MUTE") forState:UIControlStateNormal];
-        [mBtn addTarget:self action:@selector(onDiscordUserMuteTap:) forControlEvents:UIControlEventTouchDown];
-        [card addSubview:mBtn];
 
         UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(66, 40, w - 78, 28)];
         sl.tag = i;
