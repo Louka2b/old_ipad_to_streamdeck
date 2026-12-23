@@ -1211,8 +1211,12 @@ def _clipboard_and_ping_worker_loop():
 
 
 def _widget_worker_loop():
+    last_slow = 0.0
     while True:
         try:
+            now = time.monotonic()
+            fast_mode = (USB_BRIDGE is not None and USB_BRIDGE.connected and getattr(USB_BRIDGE, "active_tab", 0) == 1)
+            do_slow = (now - last_slow) >= 2.0
             gpu_u, gpu_v, gpu_e, gpu_d = _read_gpu_stats()
             cpu_t, gpu_t, gpu_p, gpu_clk, nvme_t = _read_hwmon_sensors()
             cpu_spd = _read_cpu_speed()
@@ -1224,6 +1228,7 @@ def _widget_worker_loop():
             gpu_info = f"{gpu_t}\n{gpu_p}\n{gpu_clk}" if gpu_clk else f"{gpu_t}\n{gpu_p}"
             disk_lines = [x for x in (disk_rw, nvme_t, disk_free) if x]
             disk_info = "\n".join(disk_lines)
+            prev_vals = _widget_cache.get("values") or {}
             _widget_cache["values"] = {
                 "clock": time.strftime("%H:%M"),
                 "date": time.strftime("%d/%m"),
@@ -1234,8 +1239,8 @@ def _widget_worker_loop():
                 "ram_gb": ram_gb,
                 "disk_pct": disk_pct,
                 "disk_info": disk_info,
-                "volume": _read_volume(),
-                "media": _read_media(),
+                "volume": _read_volume() if do_slow else prev_vals.get("volume", "0%"),
+                "media": _read_media() if do_slow else prev_vals.get("media", ""),
                 "gpu_usage": gpu_u,
                 "gpu_temp": gpu_t,
                 "gpu_power": gpu_p,
@@ -1247,17 +1252,19 @@ def _widget_worker_loop():
                 "net_info": net_info,
                 "net_pct": net_pct,
             }
-            _widget_cache["sinks"] = _read_audio_sinks()
-            _widget_cache["mixerApps"] = read_mixer_apps()
-            _widget_cache["discordVoice"] = DISCORD_VOICE.poll_voice_channel()
-            np_info, new_art = CIDER_NP.poll()
-            _widget_cache["nowPlaying"] = np_info
-            if new_art and USB_BRIDGE is not None:
-                USB_BRIDGE.push_artwork(new_art)
+            if do_slow:
+                last_slow = now
+                _widget_cache["sinks"] = _read_audio_sinks()
+                _widget_cache["mixerApps"] = read_mixer_apps()
+                _widget_cache["discordVoice"] = DISCORD_VOICE.poll_voice_channel()
+                np_info, new_art = CIDER_NP.poll()
+                _widget_cache["nowPlaying"] = np_info
+                if new_art and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_artwork(new_art)
             _widget_cache["ts"] = time.time()
         except Exception:
             pass
-        time.sleep(2.0)
+        time.sleep(0.5 if (USB_BRIDGE is not None and USB_BRIDGE.connected and getattr(USB_BRIDGE, "active_tab", 0) == 1) else 2.0)
 
 
 def get_widgets():

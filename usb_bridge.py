@@ -82,6 +82,7 @@ MSG_CIDER_JUMP = 0x1E
 MSG_OD_NEED_IMG = 0x1F
 MSG_OD_HAVE_HASHES = 0x20
 MSG_HAVE_ASSETS = 0x21
+MSG_ACTIVE_TAB = 0x22
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -178,6 +179,7 @@ class USBDeckBridge:
         self.sock = None
         self.send_lock = threading.Lock()
         self.connected = False
+        self.active_tab = 0
         self.device_serial = None
         self._sent_app_icons = set()
         self._od_sent_hashes = OrderedDict()  # uint64 fnv1a -> True (mirrors iPad 64-entry LRU)
@@ -503,6 +505,10 @@ class USBDeckBridge:
                     item = imgs.get(str(pos))
                     if item and item[0]:
                         self.send_frame(MSG_OD_IMG, struct.pack(">B", int(pos)) + item[0])
+                elif msg_type == MSG_ACTIVE_TAB and len(payload) >= 1:
+                    self.active_tab = int(payload[0])
+                    if self.active_tab == 1:
+                        self.push_widgets()
                 elif msg_type == MSG_PING:
                     pass
         except Exception:
@@ -513,7 +519,7 @@ class USBDeckBridge:
 
     def _widget_push_loop(self):
         while self._running:
-            time.sleep(2.0)
+            time.sleep(0.5 if (self.connected and self.active_tab == 1) else 2.0)
             if self.connected:
                 self.push_widgets()
 

@@ -66,6 +66,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_OD_NEED_IMG      0x1F
 #define MSG_OD_HAVE_HASHES   0x20
 #define MSG_HAVE_ASSETS      0x21
+#define MSG_ACTIVE_TAB       0x22
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -2883,6 +2884,8 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _openDeckView.hidden = (_activeTab != 0);
     _monitoringView.hidden = (_activeTab != 1);
     _mixerView.hidden = (_activeTab != 2);
+    uint8_t tabByte = (uint8_t)_activeTab;
+    [self sendFrameType:MSG_ACTIVE_TAB payload:&tabByte length:1];
 
     if (animated) {
         [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
