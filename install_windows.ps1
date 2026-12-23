@@ -18,6 +18,17 @@ Write-Host "=====================================================" -ForegroundCo
 Write-Host "  iPad 1 Stream Deck + OpenDeck - Installateur Windows" -ForegroundColor Cyan
 Write-Host "=====================================================" -ForegroundColor Cyan
 
+# 0. Installer les programmes de base via winget (si disponible)
+if (Get-Command winget -ErrorAction SilentlyContinue) {
+    Write-Host "[0/7] Installation des programmes de base via winget..." -ForegroundColor Yellow
+    foreach ($id in @("Python.Python.3.12","Git.Git","Apple.AppleMobileDeviceSupport")) {
+        winget install --id $id -e --silent --accept-package-agreements --accept-source-agreements
+    }
+    $env:Path = [Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Environment]::GetEnvironmentVariable("Path","User")
+} else {
+    Write-Host "[0/7] winget absent : installe Python, Git, OpenDeck a la main." -ForegroundColor Red
+}
+
 # 1. Verifier Python 3
 $py = Get-Command python -ErrorAction SilentlyContinue
 if (-not $py) {
