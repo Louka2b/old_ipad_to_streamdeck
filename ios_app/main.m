@@ -589,6 +589,10 @@ static float parseWidgetPercent(NSString *val) {
     NSTimer *_disconnectSleepTimer;
     NSString *_transportName;
     UIButton *_clockBtn;
+    UIView *_volBox;
+    UIView *_battShell;
+    UIView *_battTip;
+    UIButton *_smartHomeBtn;
     UIButton *_barMuteBtn;
     UISlider *_barVolSlider;
     UILabel *_barVolLabel;
@@ -638,6 +642,8 @@ static float parseWidgetPercent(NSString *val) {
     UIView *_smartHomeOverlay;
     UIScrollView *_smartHomeList;
     NSMutableArray *_smartHomeCmds;
+    NSMutableArray *_smartHomeBrightDevIds;
+    NSMutableDictionary *_smartHomeBrightLabels;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
 
@@ -841,26 +847,26 @@ static float parseWidgetPercent(NSString *val) {
     [_topHeader addSubview:_battLabel];
     [_battLabel release];
 
-    UIView *battShell = [[UIView alloc] initWithFrame:CGRectMake(w - 48, 10, 28, 15)];
-    battShell.backgroundColor = rootBg;
-    battShell.layer.cornerRadius = 3.5f;
-    battShell.layer.borderWidth = 1.5f;
-    battShell.layer.borderColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f].CGColor;
-    battShell.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-    [_topHeader addSubview:battShell];
-    [battShell release];
+    _battShell = [[UIView alloc] initWithFrame:CGRectMake(w - 48, 10, 28, 15)];
+    _battShell.backgroundColor = rootBg;
+    _battShell.layer.cornerRadius = 3.5f;
+    _battShell.layer.borderWidth = 1.5f;
+    _battShell.layer.borderColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f].CGColor;
+    _battShell.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [_topHeader addSubview:_battShell];
+    [_battShell release];
 
-    UIView *battTip = [[UIView alloc] initWithFrame:CGRectMake(w - 19, 14, 3, 7)];
-    battTip.backgroundColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
-    battTip.layer.cornerRadius = 1.0f;
-    battTip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
-    [_topHeader addSubview:battTip];
-    [battTip release];
+    _battTip = [[UIView alloc] initWithFrame:CGRectMake(w - 19, 14, 3, 7)];
+    _battTip.backgroundColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
+    _battTip.layer.cornerRadius = 1.0f;
+    _battTip.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [_topHeader addSubview:_battTip];
+    [_battTip release];
 
     _battFill = [[UIView alloc] initWithFrame:CGRectMake(2.5f, 2.5f, 23.0f, 10.0f)];
     _battFill.backgroundColor = [UIColor colorWithRed:0.25f green:0.82f blue:0.45f alpha:1.0f];
     _battFill.layer.cornerRadius = 1.5f;
-    [battShell addSubview:_battFill];
+    [_battShell addSubview:_battFill];
     [_battFill release];
 
     [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
@@ -947,13 +953,13 @@ static float parseWidgetPercent(NSString *val) {
     // Global PC Volume Slider right to the left of the pill selector!
     CGFloat volBoxX = 120.0f;
     CGFloat volBoxW = MAX(180.0f, w - 142.0f - 396.0f - volBoxX - 14.0f);
-    UIView *volBox = [[UIView alloc] initWithFrame:CGRectMake(volBoxX, 10, volBoxW, 38.0f)];
-    volBox.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
-    volBox.layer.cornerRadius = 19.0f;
-    volBox.layer.borderWidth = 1.0f;
-    volBox.layer.borderColor = [UIColor colorWithRed:0.20f green:0.23f blue:0.29f alpha:1.0f].CGColor;
-    [_bottomBar addSubview:volBox];
-    [volBox release];
+    _volBox = [[UIView alloc] initWithFrame:CGRectMake(volBoxX, 10, volBoxW, 38.0f)];
+    _volBox.backgroundColor = [UIColor colorWithRed:0.114f green:0.129f blue:0.165f alpha:1.0f];
+    _volBox.layer.cornerRadius = 19.0f;
+    _volBox.layer.borderWidth = 1.0f;
+    _volBox.layer.borderColor = [UIColor colorWithRed:0.20f green:0.23f blue:0.29f alpha:1.0f].CGColor;
+    [_bottomBar addSubview:_volBox];
+    [_volBox release];
 
     _barMuteBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     _barMuteBtn.frame = CGRectMake(6, 5, 48, 28);
@@ -962,7 +968,7 @@ static float parseWidgetPercent(NSString *val) {
     _barMuteBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
     [_barMuteBtn setTitle:@"SOUND" forState:UIControlStateNormal];
     [_barMuteBtn addTarget:self action:@selector(onBarMuteTap) forControlEvents:UIControlEventTouchDown];
-    [volBox addSubview:_barMuteBtn];
+    [_volBox addSubview:_barMuteBtn];
 
     _barVolSlider = [[UISlider alloc] initWithFrame:CGRectMake(60, 5, volBoxW - 116, 28)];
     _barVolSlider.minimumValue = 0.0f;
@@ -972,17 +978,17 @@ static float parseWidgetPercent(NSString *val) {
     [_barVolSlider addTarget:self action:@selector(onBarVolDown) forControlEvents:UIControlEventTouchDown];
     [_barVolSlider addTarget:self action:@selector(onBarVolChanged:) forControlEvents:UIControlEventValueChanged];
     [_barVolSlider addTarget:self action:@selector(onBarVolUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-    [volBox addSubview:_barVolSlider];
+    [_volBox addSubview:_barVolSlider];
     [_barVolSlider release];
 
     _barVolLabel = [[UILabel alloc] initWithFrame:CGRectMake(volBoxW - 52, 5, 44, 28)];
-    _barVolLabel.backgroundColor = volBox.backgroundColor;
+    _barVolLabel.backgroundColor = _volBox.backgroundColor;
     _barVolLabel.opaque = YES;
     _barVolLabel.textAlignment = NSTextAlignmentRight;
     _barVolLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     _barVolLabel.textColor = [UIColor colorWithRed:0.95f green:0.65f blue:0.25f alpha:1.0f];
     _barVolLabel.text = @"70%";
-    [volBox addSubview:_barVolLabel];
+    [_volBox addSubview:_barVolLabel];
     [_barVolLabel release];
 
     // Bottom-right Control Dashboard button (flat pill)
@@ -1883,50 +1889,50 @@ static void registerBundledFontsOnce(void) {
     [dismissBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
     [_queueBackdrop addSubview:dismissBtn];
 
-    CGFloat pw = 680.0f, ph = 520.0f;
-    _queuePanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), h - ph - 14.0f, pw, ph)];
+    CGFloat pw = 820.0f, ph = 600.0f;
+    _queuePanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), floorf((h - ph) / 2.0f), pw, ph)];
     _queuePanel.backgroundColor = [UIColor colorWithRed:0.07f green:0.082f blue:0.115f alpha:1.0f];
     _queuePanel.opaque = YES;
     _queuePanel.layer.borderWidth = 1.5f;
     _queuePanel.layer.borderColor = [UIColor colorWithRed:0.98f green:0.18f blue:0.28f alpha:0.85f].CGColor;
     [_queueBackdrop addSubview:_queuePanel];
 
-    _queueScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 12, pw - 28, ph - 68)];
+    _queueScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 12, pw - 28, ph - 74)];
     _queueScroll.backgroundColor = _queuePanel.backgroundColor;
     _queueScroll.opaque = YES;
     [_queuePanel addSubview:_queueScroll];
     [_queueScroll release];
 
-    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, ph - 52, pw - 28, 1)];
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, ph - 58, pw - 28, 1)];
     sep.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.27f alpha:1.0f];
     sep.opaque = YES;
     [_queuePanel addSubview:sep];
     [sep release];
 
-    _queueTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, ph - 40, 380, 26)];
+    _queueTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, ph - 44, 480, 28)];
     _queueTitleLbl.backgroundColor = _queuePanel.backgroundColor;
     _queueTitleLbl.opaque = YES;
-    _queueTitleLbl.font = [UIFont boldSystemFontOfSize:16.0f];
+    _queueTitleLbl.font = [UIFont boldSystemFontOfSize:18.0f];
     _queueTitleLbl.textColor = [UIColor whiteColor];
     _queueTitleLbl.text = @"Cider — Up Next";
     [_queuePanel addSubview:_queueTitleLbl];
     [_queueTitleLbl release];
 
     UIButton *refBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    refBtn.frame = CGRectMake(pw - 186, ph - 44, 92, 34);
+    refBtn.frame = CGRectMake(pw - 208, ph - 48, 102, 38);
     refBtn.backgroundColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
     refBtn.layer.cornerRadius = 8.0f;
-    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.5f];
     [refBtn setTitle:@"Refresh" forState:UIControlStateNormal];
     [refBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.85f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
     [refBtn addTarget:self action:@selector(onRefreshCiderQueue) forControlEvents:UIControlEventTouchUpInside];
     [_queuePanel addSubview:refBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    closeBtn.frame = CGRectMake(pw - 86, ph - 44, 72, 34);
+    closeBtn.frame = CGRectMake(pw - 96, ph - 48, 82, 38);
     closeBtn.backgroundColor = [UIColor colorWithRed:0.85f green:0.16f blue:0.26f alpha:1.0f];
     closeBtn.layer.cornerRadius = 8.0f;
-    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.5f];
     [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
@@ -1982,11 +1988,11 @@ static void registerBundledFontsOnce(void) {
         UIColor *curBg = [UIColor colorWithRed:0.22f green:0.085f blue:0.135f alpha:1.0f];
         UIColor *artBg = [UIColor colorWithRed:0.15f green:0.18f blue:0.25f alpha:1.0f];
         UIColor *sepBg = [UIColor colorWithRed:0.14f green:0.17f blue:0.23f alpha:1.0f];
-        CGFloat rowH = 58.0f;
+        CGFloat rowH = 82.0f;
         for (NSInteger i = 0; i < n; i++) {
             NSDictionary *it = [_ciderQueueItems objectAtIndex:i];
             NSInteger qIdx = [[it objectForKey:@"index"] integerValue];
-            NSString *title = [it objectForKey:@"title"] ?: @"Sans titre";
+            NSString *title = [it objectForKey:@"title"] ?: @"Untitled";
             NSString *artist = [it objectForKey:@"artist"] ?: @"";
             NSString *dur = [it objectForKey:@"duration"] ?: @"";
             NSString *artKey = [it objectForKey:@"artKey"] ?: @"";
@@ -2000,7 +2006,7 @@ static void registerBundledFontsOnce(void) {
             [row addTarget:self action:@selector(onTapCiderQueueTrack:) forControlEvents:UIControlEventTouchUpInside];
 
             if (isCur) {
-                UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 4, rowH)];
+                UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 5, rowH)];
                 bar.backgroundColor = [UIColor colorWithRed:0.98f green:0.18f blue:0.28f alpha:1.0f];
                 bar.opaque = YES;
                 bar.userInteractionEnabled = NO;
@@ -2008,8 +2014,8 @@ static void registerBundledFontsOnce(void) {
                 [bar release];
             }
 
-            // Crisp 44x44 opaque album cover (updated live without rebuilding list!)
-            UIImageView *artView = [[UIImageView alloc] initWithFrame:CGRectMake(12, 7, 44, 44)];
+            // Crisp 64x64 opaque album cover (updated live without rebuilding list!)
+            UIImageView *artView = [[UIImageView alloc] initWithFrame:CGRectMake(14, 9, 64, 64)];
             artView.backgroundColor = artBg;
             artView.opaque = YES;
             artView.contentMode = UIViewContentModeScaleAspectFill;
@@ -2028,38 +2034,38 @@ static void registerBundledFontsOnce(void) {
             [row addSubview:artView];
             [artView release];
 
-            UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 9, lw - 130, 22)];
+            UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(90, 14, lw - 178, 28)];
             tLbl.backgroundColor = row.backgroundColor;
             tLbl.opaque = YES;
-            tLbl.font = [UIFont boldSystemFontOfSize:14.0f];
+            tLbl.font = [UIFont boldSystemFontOfSize:18.5f];
             tLbl.textColor = isCur ? [UIColor colorWithRed:1.0f green:0.62f blue:0.68f alpha:1.0f] : [UIColor whiteColor];
             tLbl.text = title;
             tLbl.userInteractionEnabled = NO;
             [row addSubview:tLbl];
             [tLbl release];
 
-            UILabel *aLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 32, lw - 130, 18)];
+            UILabel *aLbl = [[UILabel alloc] initWithFrame:CGRectMake(90, 44, lw - 178, 24)];
             aLbl.backgroundColor = row.backgroundColor;
             aLbl.opaque = YES;
-            aLbl.font = [UIFont systemFontOfSize:12.0f];
+            aLbl.font = [UIFont systemFontOfSize:15.0f];
             aLbl.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.80f alpha:1.0f];
             aLbl.text = artist;
             aLbl.userInteractionEnabled = NO;
             [row addSubview:aLbl];
             [aLbl release];
 
-            UILabel *dLbl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 60, 18, 48, 22)];
+            UILabel *dLbl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 82, 28, 68, 26)];
             dLbl.backgroundColor = row.backgroundColor;
             dLbl.opaque = YES;
             dLbl.textAlignment = NSTextAlignmentRight;
-            dLbl.font = [UIFont systemFontOfSize:12.0f];
+            dLbl.font = [UIFont boldSystemFontOfSize:15.0f];
             dLbl.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.74f alpha:1.0f];
             dLbl.text = isCur ? @"PLAY" : dur;
             dLbl.userInteractionEnabled = NO;
             [row addSubview:dLbl];
             [dLbl release];
 
-            UIView *rSep = [[UIView alloc] initWithFrame:CGRectMake(66, rowH - 1, lw - 66, 1)];
+            UIView *rSep = [[UIView alloc] initWithFrame:CGRectMake(90, rowH - 1, lw - 90, 1)];
             rSep.backgroundColor = sepBg;
             rSep.opaque = YES;
             rSep.userInteractionEnabled = NO;
@@ -2475,15 +2481,15 @@ static void registerBundledFontsOnce(void) {
     [_screenPanel addSubview:titleLbl];
     [titleLbl release];
 
-    UIButton *shBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    shBtn.frame = CGRectMake(pw - 166, 10, 114, 32);
-    shBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.38f blue:0.78f alpha:1.0f];
-    shBtn.layer.cornerRadius = 16.0f;
-    shBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [shBtn setTitle:@"Smart Home" forState:UIControlStateNormal];
-    [shBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [shBtn addTarget:self action:@selector(onOpenSmartHome) forControlEvents:UIControlEventTouchDown];
-    [_screenPanel addSubview:shBtn];
+    _smartHomeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _smartHomeBtn.frame = CGRectMake(pw - 166, 10, 114, 32);
+    _smartHomeBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.38f blue:0.78f alpha:1.0f];
+    _smartHomeBtn.layer.cornerRadius = 16.0f;
+    _smartHomeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [_smartHomeBtn setTitle:@"Smart Home" forState:UIControlStateNormal];
+    [_smartHomeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_smartHomeBtn addTarget:self action:@selector(onOpenSmartHome) forControlEvents:UIControlEventTouchDown];
+    [_screenPanel addSubview:_smartHomeBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     closeBtn.frame = CGRectMake(pw - 44, 10, 32, 32);
@@ -2708,25 +2714,25 @@ static void registerBundledFontsOnce(void) {
     [cBtn addTarget:self action:@selector(onCloseSmartHome) forControlEvents:UIControlEventTouchDown];
     [_smartHomeOverlay addSubview:cBtn];
 
-    UIButton *bootBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    bootBtn.frame = CGRectMake(20, 52, 314, 42);
-    bootBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.42f blue:0.78f alpha:1.0f];
-    bootBtn.layer.cornerRadius = 10.0f;
-    bootBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
-    [bootBtn setTitle:@"Run PC Boot Scene" forState:UIControlStateNormal];
-    bootBtn.tag = 1;
-    [bootBtn addTarget:self action:@selector(onSmartHomeAuto:) forControlEvents:UIControlEventTouchDown];
-    [_smartHomeOverlay addSubview:bootBtn];
+    UIButton *allOnBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    allOnBtn.frame = CGRectMake(20, 52, 314, 42);
+    allOnBtn.backgroundColor = [UIColor colorWithRed:0.12f green:0.56f blue:0.30f alpha:1.0f];
+    allOnBtn.layer.cornerRadius = 10.0f;
+    allOnBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.5f];
+    [allOnBtn setTitle:@"Turn All On" forState:UIControlStateNormal];
+    allOnBtn.tag = 1;
+    [allOnBtn addTarget:self action:@selector(onSmartHomeAuto:) forControlEvents:UIControlEventTouchDown];
+    [_smartHomeOverlay addSubview:allOnBtn];
 
-    UIButton *shutBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    shutBtn.frame = CGRectMake(346, 52, 314, 42);
-    shutBtn.backgroundColor = [UIColor colorWithRed:0.38f green:0.22f blue:0.62f alpha:1.0f];
-    shutBtn.layer.cornerRadius = 10.0f;
-    shutBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
-    [shutBtn setTitle:@"Run Shutdown / Ambilight" forState:UIControlStateNormal];
-    shutBtn.tag = 2;
-    [shutBtn addTarget:self action:@selector(onSmartHomeAuto:) forControlEvents:UIControlEventTouchDown];
-    [_smartHomeOverlay addSubview:shutBtn];
+    UIButton *allOffBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    allOffBtn.frame = CGRectMake(346, 52, 314, 42);
+    allOffBtn.backgroundColor = [UIColor colorWithRed:0.68f green:0.18f blue:0.22f alpha:1.0f];
+    allOffBtn.layer.cornerRadius = 10.0f;
+    allOffBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.5f];
+    [allOffBtn setTitle:@"Turn All Off" forState:UIControlStateNormal];
+    allOffBtn.tag = 2;
+    [allOffBtn addTarget:self action:@selector(onSmartHomeAuto:) forControlEvents:UIControlEventTouchDown];
+    [_smartHomeOverlay addSubview:allOffBtn];
 
     _smartHomeList = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 106, pw - 28, ph - 120)];
     _smartHomeList.backgroundColor = panelBg;
@@ -2748,6 +2754,30 @@ static void registerBundledFontsOnce(void) {
     [self sendSmartHomeDict:[NSDictionary dictionaryWithObject:trig forKey:@"run"]];
 }
 
+- (void)onSmartHomeBrightDrag:(UISlider *)slider {
+    int pct = (int)(slider.value + 0.5f);
+    if (pct < 1) pct = 1;
+    if (pct > 100) pct = 100;
+    UILabel *lbl = [_smartHomeBrightLabels objectForKey:[NSNumber numberWithInteger:slider.tag]];
+    if (lbl) lbl.text = [NSString stringWithFormat:@"%d%%", pct];
+}
+
+- (void)onSmartHomeBrightRelease:(UISlider *)slider {
+    int pct = (int)(slider.value + 0.5f);
+    if (pct < 1) pct = 1;
+    if (pct > 100) pct = 100;
+    UILabel *lbl = [_smartHomeBrightLabels objectForKey:[NSNumber numberWithInteger:slider.tag]];
+    if (lbl) lbl.text = [NSString stringWithFormat:@"%d%%", pct];
+    NSInteger idx = slider.tag;
+    if (_smartHomeBrightDevIds && idx >= 0 && idx < (NSInteger)[_smartHomeBrightDevIds count]) {
+        NSString *did = [_smartHomeBrightDevIds objectAtIndex:idx];
+        [self sendSmartHomeDict:[NSDictionary dictionaryWithObjectsAndKeys:
+            did, @"device_id",
+            @"brightness", @"action",
+            [NSNumber numberWithInt:pct], @"value", nil]];
+    }
+}
+
 - (void)onSmartHomeBtn:(UIButton *)sender {
     NSInteger idx = sender.tag;
     if (_smartHomeCmds && idx >= 0 && idx < (NSInteger)[_smartHomeCmds count]) {
@@ -2760,6 +2790,10 @@ static void registerBundledFontsOnce(void) {
     for (UIView *v in [_smartHomeList subviews]) [v removeFromSuperview];
     if (!_smartHomeCmds) _smartHomeCmds = [[NSMutableArray alloc] init];
     [_smartHomeCmds removeAllObjects];
+    if (!_smartHomeBrightDevIds) _smartHomeBrightDevIds = [[NSMutableArray alloc] init];
+    [_smartHomeBrightDevIds removeAllObjects];
+    if (!_smartHomeBrightLabels) _smartHomeBrightLabels = [[NSMutableDictionary alloc] init];
+    [_smartHomeBrightLabels removeAllObjects];
 
     CGFloat lw = _smartHomeList.bounds.size.width;
     NSArray *devs = [_smartHome objectForKey:@"devices"];
@@ -2786,7 +2820,8 @@ static void registerBundledFontsOnce(void) {
         NSString *name = [d objectForKey:@"name"] ?: @"Device";
         NSString *brand = [d objectForKey:@"brand"] ?: @"";
         BOOL isGovee = [brand isEqualToString:@"govee"];
-        CGFloat rowH = isGovee ? 96.0f : 58.0f;
+        BOOL hasBright = isGovee || [[d objectForKey:@"has_brightness"] boolValue];
+        CGFloat rowH = isGovee ? 136.0f : (hasBright ? 98.0f : 58.0f);
 
         UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, y, lw, rowH - 8.0f)];
         row.backgroundColor = rowBg;
@@ -2875,6 +2910,46 @@ static void registerBundledFontsOnce(void) {
                     }
                 }
             }
+        }
+
+        if (hasBright) {
+            CGFloat sy = isGovee ? 88.0f : 50.0f;
+            UILabel *bl = [[UILabel alloc] initWithFrame:CGRectMake(14, sy + 4, 82, 22)];
+            bl.backgroundColor = rowBg;
+            bl.opaque = YES;
+            bl.font = [UIFont boldSystemFontOfSize:12.5f];
+            bl.textColor = [UIColor colorWithRed:0.68f green:0.74f blue:0.84f alpha:1.0f];
+            bl.text = @"Brightness";
+            [row addSubview:bl];
+            [bl release];
+
+            NSInteger bIdx = (NSInteger)[_smartHomeBrightDevIds count];
+            [_smartHomeBrightDevIds addObject:did];
+
+            UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(100, sy, lw - 166, 30)];
+            sl.minimumValue = 1.0f;
+            sl.maximumValue = 100.0f;
+            sl.value = 100.0f;
+            sl.continuous = YES;
+            sl.tag = bIdx;
+            if ([sl respondsToSelector:@selector(setMinimumTrackTintColor:)]) {
+                sl.minimumTrackTintColor = [UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f];
+            }
+            [sl addTarget:self action:@selector(onSmartHomeBrightDrag:) forControlEvents:UIControlEventValueChanged];
+            [sl addTarget:self action:@selector(onSmartHomeBrightRelease:) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+            [row addSubview:sl];
+            [sl release];
+
+            UILabel *vl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 58, sy + 4, 46, 22)];
+            vl.backgroundColor = rowBg;
+            vl.opaque = YES;
+            vl.textAlignment = NSTextAlignmentRight;
+            vl.font = [UIFont boldSystemFontOfSize:13.0f];
+            vl.textColor = [UIColor colorWithRed:0.95f green:0.78f blue:0.28f alpha:1.0f];
+            vl.text = @"100%";
+            [_smartHomeBrightLabels setObject:vl forKey:[NSNumber numberWithInteger:bIdx]];
+            [row addSubview:vl];
+            [vl release];
         }
 
         [_smartHomeList addSubview:row];
@@ -3510,6 +3585,40 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 // ---------------------------------------------------------------------------
 // Incoming Frame Handlers
 // ---------------------------------------------------------------------------
+- (void)applyIpadSettings {
+    NSDictionary *st = [_config objectForKey:@"ipadSettings"];
+    if (![st isKindOfClass:[NSDictionary class]]) return;
+
+    BOOL showTop = ([st objectForKey:@"showTopBar"] == nil) ? YES : [[st objectForKey:@"showTopBar"] boolValue];
+    BOOL showBatt = ([st objectForKey:@"showBattery"] == nil) ? YES : [[st objectForKey:@"showBattery"] boolValue];
+    BOOL showClk = ([st objectForKey:@"showClockBtn"] == nil) ? YES : [[st objectForKey:@"showClockBtn"] boolValue];
+    BOOL showVol = ([st objectForKey:@"showVolumeBar"] == nil) ? YES : [[st objectForKey:@"showVolumeBar"] boolValue];
+    BOOL showTab = ([st objectForKey:@"showTabBar"] == nil) ? YES : [[st objectForKey:@"showTabBar"] boolValue];
+    BOOL showCtrl = ([st objectForKey:@"showControlsBtn"] == nil) ? YES : [[st objectForKey:@"showControlsBtn"] boolValue];
+    BOOL showSH = ([st objectForKey:@"showSmartHomeBtn"] == nil) ? YES : [[st objectForKey:@"showSmartHomeBtn"] boolValue];
+    BOOL keepAwake = ([st objectForKey:@"keepAwake"] == nil) ? YES : [[st objectForKey:@"keepAwake"] boolValue];
+
+    _topHeader.hidden = !showTop;
+    _battLabel.hidden = !showBatt;
+    _battShell.hidden = !showBatt;
+    _battTip.hidden = !showBatt;
+    _clockBtn.hidden = !showClk;
+    _volBox.hidden = !showVol;
+    _pillTrack.hidden = !showTab;
+    _screenBtn.hidden = !showCtrl;
+    _smartHomeBtn.hidden = !showSH;
+    [UIApplication sharedApplication].idleTimerDisabled = keepAwake;
+
+    if ([st objectForKey:@"brightness"] != nil) {
+        CGFloat br = [[st objectForKey:@"brightness"] floatValue];
+        if (br < 10.0f) br = 10.0f;
+        if (br > 100.0f) br = 100.0f;
+        CGFloat dim = (100.0f - br) / 100.0f * 0.88f;
+        _dimmerView.alpha = dim;
+        _dimmerView.hidden = (dim <= 0.01f);
+    }
+}
+
 - (void)handleIncomingConfig:(NSDictionary *)parsed {
     [_config release];
     _config = [parsed retain];
@@ -3521,6 +3630,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         if (r > 0 && r != _odRows) { _odRows = r; odSizeChanged = YES; }
         if (c > 0 && c != _odCols) { _odCols = c; odSizeChanged = YES; }
     }
+    [self applyIpadSettings];
     [self rebuildPillButtons];
     if (odSizeChanged) [self rebuildOpenDeckView];
     [self rebuildMonitoringView];

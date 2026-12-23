@@ -9,6 +9,7 @@ Smart Home Controller & PC Boot/Shutdown Automation (Govee API v2 + Meross IoT).
 """
 
 import asyncio
+import colorsys
 import hashlib
 import json
 import os
@@ -42,6 +43,8 @@ MEROSS_REGIONS = {
 }
 
 GOVEE_BASE = "https://openapi.api.govee.com/router/api/v1"
+MATTER_WS_URL = "ws://127.0.0.1:5580/ws"
+_govee_session = requests.Session() if requests else None
 
 
 def _config_path():
@@ -126,6 +129,9 @@ def get_public_config():
             "configured": bool(cfg["homeassistant"].get("url") and hatok),
             "url": cfg["homeassistant"].get("url", ""),
         },
+        "matter": {
+            "online": is_matter_online(),
+        },
         "devices": cfg.get("devices", []),
         "automations": cfg.get("automations", _default_config()["automations"]),
     }
@@ -143,6 +149,8 @@ def get_ipad_payload():
             "brand": d.get("brand", ""),
             "name": d.get("name", "Device"),
             "type": d.get("type", "light"),
+            "has_color": bool(d.get("has_color")),
+            "has_brightness": bool(d.get("has_brightness")),
             "snapshots": d.get("snapshots", [])[:8],
             "work_modes": d.get("work_modes", [])[:8],
         })
@@ -288,7 +296,8 @@ def _govee_send(api_key, sku, device_id, cap_type, instance, value):
             },
         },
     }
-    r = requests.post(f"{GOVEE_BASE}/device/control", headers=_govee_headers(api_key), json=payload, timeout=8)
+    sess = _govee_session or requests
+    r = sess.post(f"{GOVEE_BASE}/device/control", headers=_govee_headers(api_key), json=payload, timeout=6)
     if r.status_code != 200:
         return False, f"Govee HTTP {r.status_code}: {r.text[:140]}"
     data = r.json()
@@ -324,13 +333,10 @@ def control_govee(dev, action, value=None, api_key=None):
             return _govee_send(key, sku, did, "devices.capabilities.range", "brightness", b)
         elif action == "color":
             rgb = _hex_to_int(value)
-            _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 1)
             return _govee_send(key, sku, did, "devices.capabilities.color_setting", "colorRgb", rgb)
         elif action == "snapshot":
-            _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 1)
             return _govee_send(key, sku, did, "devices.capabilities.dynamic_scene", "snapshot", value)
         elif action == "work_mode":
-            _govee_send(key, sku, did, "devices.capabilities.on_off", "powerSwitch", 1)
             if isinstance(value, dict):
                 wm_val = {"workMode": int(value.get("workMode", 0)), "modeValue": int(value.get("modeValue", 0))}
             else:
@@ -708,6 +714,165 @@ def control_homeassistant(dev, action, value=None):
 
 
 # ---------------------------------------------------------------------------
+# Direct Matter Local Bridge (python-matter-server on ws://127.0.0.1:5580/ws)
+# ---------------------------------------------------------------------------
+def is_matter_online():
+    try:
+        s = socket.create_connection(("127.0.0.1", 5580), timeout=0.4)
+        s.close()
+        return True
+    except Exception:
+        return False
+
+
+def _matter_rpc(command, args=None, timeout=15):
+    try:
+        import websockets
+    except ImportError:
+        return False, "Python 'websockets' package is not installed"
+
+    async def _run():
+        mid = uuid.uuid4().hex[:10]
+        async with websockets.connect(MATTER_WS_URL, open_timeout=5, close_timeout=2) as ws:
+            # Server sends initial server_info message immediately on connect
+            await asyncio.wait_for(ws.recv(), timeout=5)
+            req = {"message_id": mid, "command": command}
+            if args is not None:
+                req["args"] = args
+            await ws.send(json.dumps(req))
+            deadline = time.time() + timeout
+            while True:
+                rem = max(0.5, deadline - time.time())
+                raw = await asyncio.wait_for(ws.recv(), timeout=rem)
+                msg = json.loads(raw)
+                if msg.get("message_id") == mid:
+                    if "error_code" in msg:
+                        return False, msg.get("details") or f"Matter error {msg.get('error_code')}"
+                    return True, msg.get("result")
+
+    try:
+        return asyncio.run(_run())
+    except Exception as e:
+        return False, f"Matter bridge error: {e}"
+
+
+def sync_matter(custom_names=None):
+    ok, nodes = _matter_rpc("get_nodes", timeout=10)
+    if not ok:
+        return False, str(nodes), []
+    cfg = load_smarthome_config()
+    existing = {d.get("id"): d for d in cfg.get("devices", []) if d.get("brand") == "matter"}
+    custom_names = custom_names or {}
+
+    matter_devs = []
+    for node in (nodes or []):
+        nid = node.get("node_id")
+        if nid is None:
+            continue
+        attrs = node.get("attributes") or {}
+        did = f"matter:{nid}"
+        prev = existing.get(did) or {}
+        raw_name = (
+            custom_names.get(nid)
+            or prev.get("name")
+            or attrs.get("0/40/5")
+            or attrs.get("0/40/3")
+            or f"Matter Device #{nid}"
+        )
+        # Find primary endpoint supporting OnOff cluster (6)
+        ep = 1
+        for k in attrs.keys():
+            parts = k.split("/")
+            if len(parts) == 3 and parts[0].isdigit() and int(parts[0]) >= 1 and parts[1] == "6":
+                ep = int(parts[0])
+                break
+        has_color = any(k.startswith(f"{ep}/768/") for k in attrs.keys())
+        has_brightness = any(k.startswith(f"{ep}/8/") for k in attrs.keys())
+        matter_devs.append({
+            "id": did,
+            "brand": "matter",
+            "node_id": int(nid),
+            "endpoint_id": int(ep),
+            "name": str(raw_name).strip() or f"Matter Device #{nid}",
+            "type": "light" if (has_color or has_brightness) else "switch",
+            "online": bool(node.get("available", True)),
+            "has_color": has_color,
+            "has_brightness": has_brightness,
+            "enabled": prev.get("enabled", True),
+            "snapshots": [],
+            "work_modes": [],
+        })
+
+    other = [d for d in cfg.get("devices", []) if d.get("brand") != "matter"]
+    cfg["devices"] = other + matter_devs
+    save_smarthome_config(cfg)
+    return True, f"Synced {len(matter_devs)} Matter device(s)", matter_devs
+
+
+def pair_matter(code, custom_name=None):
+    code = (code or "").strip()
+    if not code:
+        return False, "Missing Matter pairing code", []
+    ok, res = _matter_rpc("commission_with_code", {"code": code, "network_only": True}, timeout=90)
+    if not ok:
+        return False, str(res), []
+    custom_names = {}
+    if custom_name and isinstance(res, dict) and res.get("node_id") is not None:
+        custom_names[res["node_id"]] = custom_name.strip()
+    ok2, msg2, devs = sync_matter(custom_names=custom_names)
+    if not ok2:
+        return True, "Paired! (Sync failed: " + msg2 + ")", []
+    return True, f"Paired & synced! ({len(devs)} Matter device(s))", devs
+
+
+def control_matter(dev, action, value=None):
+    nid = dev.get("node_id")
+    ep = int(dev.get("endpoint_id", 1))
+    if nid is None:
+        return False, "Missing Matter node_id"
+    nid = int(nid)
+
+    if action == "off":
+        ok, res = _matter_rpc("device_command", {
+            "node_id": nid, "endpoint_id": ep, "cluster_id": 6, "command_name": "Off", "payload": {}
+        }, timeout=10)
+        return (True, "OK") if ok else (False, str(res))
+
+    if action == "brightness":
+        b = max(1, min(100, int(value if value is not None else 100)))
+        lvl = max(1, min(254, int(round(b * 2.54))))
+        ok, res = _matter_rpc("device_command", {
+            "node_id": nid, "endpoint_id": ep, "cluster_id": 8,
+            "command_name": "MoveToLevelWithOnOff",
+            "payload": {"level": lvl, "transitionTime": 0, "optionsMask": 0, "optionsOverride": 0},
+        }, timeout=10)
+        return (True, "OK") if ok else (False, str(res))
+
+    if action == "color":
+        rgb_int = _hex_to_int(value)
+        r = ((rgb_int >> 16) & 255) / 255.0
+        g = ((rgb_int >> 8) & 255) / 255.0
+        b = (rgb_int & 255) / 255.0
+        h, s, _ = colorsys.rgb_to_hsv(r, g, b)
+        hue = max(0, min(254, int(round(h * 254))))
+        sat = max(0, min(254, int(round(s * 254))))
+        _matter_rpc("device_command", {
+            "node_id": nid, "endpoint_id": ep, "cluster_id": 6, "command_name": "On", "payload": {}
+        }, timeout=8)
+        ok, res = _matter_rpc("device_command", {
+            "node_id": nid, "endpoint_id": ep, "cluster_id": 768,
+            "command_name": "MoveToHueAndSaturation",
+            "payload": {"hue": hue, "saturation": sat, "transitionTime": 0, "optionsMask": 0, "optionsOverride": 0},
+        }, timeout=10)
+        return (True, "OK") if ok else (False, str(res))
+
+    ok, res = _matter_rpc("device_command", {
+        "node_id": nid, "endpoint_id": ep, "cluster_id": 6, "command_name": "On", "payload": {}
+    }, timeout=10)
+    return (True, "OK") if ok else (False, str(res))
+
+
+# ---------------------------------------------------------------------------
 # Unified Control & Automations
 # ---------------------------------------------------------------------------
 def control_device(device_id, action, value=None):
@@ -724,7 +889,33 @@ def control_device(device_id, action, value=None):
         return control_google_home(dev, action)
     elif brand == "homeassistant":
         return control_homeassistant(dev, action, value)
+    elif brand == "matter":
+        return control_matter(dev, action, value)
     return False, "Unknown brand"
+
+
+def control_all(action="on"):
+    """Turn all enabled devices ON or OFF in parallel."""
+    cfg = load_smarthome_config()
+    devs = [d for d in cfg.get("devices", []) if d.get("enabled", True)]
+    if not devs:
+        return True, "No enabled devices", []
+
+    act = "off" if str(action).lower() == "off" else "on"
+    results = []
+    def _exec(dev):
+        ok, msg = control_device(dev.get("id", ""), act)
+        return {"device_id": dev.get("id", ""), "action": act, "ok": ok, "message": msg}
+
+    with ThreadPoolExecutor(max_workers=min(6, len(devs))) as ex:
+        futs = [ex.submit(_exec, d) for d in devs]
+        for fut in futs:
+            try:
+                results.append(fut.result(timeout=8))
+            except Exception as e:
+                results.append({"ok": False, "message": str(e)})
+    all_ok = all(r.get("ok") for r in results)
+    return all_ok, ("Done" if all_ok else "Some devices failed"), results
 
 
 def update_automations(automations_dict):
