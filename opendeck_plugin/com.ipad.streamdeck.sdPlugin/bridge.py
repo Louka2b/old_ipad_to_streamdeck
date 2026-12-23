@@ -400,6 +400,7 @@ class OpenDeckBridge:
                         "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
                         "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
                         "com.ipad.streamdeck.lock": "/api/system/lock",
+                        "com.ipad.streamdeck.reboot_windows": "/api/system/reboot_windows",
                     }.get(act)
                     if ep:
                         def _fire(path=ep):

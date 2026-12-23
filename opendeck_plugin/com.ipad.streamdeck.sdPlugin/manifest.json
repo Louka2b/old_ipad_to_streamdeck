@@ -75,6 +75,20 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.reboot_windows",
+      "Name": "Redemarrer sur Windows (iPad)",
+      "Icon": "icons/windows",
+      "Tooltip": "Ouvre la confirmation pour redemarrer directement sur Windows (UEFI BootNext)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/windows",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [

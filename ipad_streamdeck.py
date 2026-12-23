@@ -1534,6 +1534,11 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_shutdown_prompt()
                 self._send_json({"ok": True})
 
+            elif path == "/api/system/reboot_windows":
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_shutdown_prompt()
+                self._send_json({"ok": True})
+
             elif path == "/api/system/lock":
                 def _do_lock():
                     if IS_WINDOWS:
@@ -1771,10 +1776,20 @@ def _init_usb_bridge():
     def _on_shutdown_confirm(action="shutdown"):
         def _run():
             if IS_WINDOWS:
-                win_backend.system_power(action)
+                win_backend.system_power("reboot" if action in ("reboot", "windows") else "shutdown")
             else:
-                cmd = "reboot" if action == "reboot" else "poweroff"
-                subprocess.run(["systemctl", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if action == "windows":
+                    try:
+                        out = subprocess.check_output(["efibootmgr"], stderr=subprocess.DEVNULL, timeout=2.0).decode("utf-8", "replace")
+                        m = re.search(r"Boot([0-9A-Fa-f]{4})\*?\s+Windows Boot Manager", out)
+                        if m:
+                            subprocess.run(["sudo", "-n", "/usr/sbin/efibootmgr", "-n", m.group(1)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+                    except Exception:
+                        pass
+                    subprocess.run(["systemctl", "reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    cmd = "reboot" if action == "reboot" else "poweroff"
+                    subprocess.run(["systemctl", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         threading.Thread(target=_run, daemon=True).start()
 
     # Interactive PC bash/fish PTY with real 28x96 xterm-256color + TrueColor VT100 screen buffer
