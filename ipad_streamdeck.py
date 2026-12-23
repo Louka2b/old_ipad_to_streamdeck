@@ -2433,7 +2433,27 @@ def _ipad_audio_streamer_loop():
             time.sleep(1.0)
 
 
+def _restore_default_boot_order_linux():
+    """If rEFInd exists and isn't #1 in BootOrder (e.g. after a one-shot OS boot), restore it to #1."""
+    if IS_WINDOWS:
+        return
+    try:
+        efibin = shutil.which("efibootmgr") or "/usr/bin/efibootmgr"
+        out = subprocess.check_output([efibin], stderr=subprocess.DEVNULL, timeout=2.0).decode("utf-8", "replace")
+        m_ref = re.search(r"^Boot([0-9A-Fa-f]{4})\*?\s+rEFInd", out, re.MULTILINE)
+        m_ord = re.search(r"BootOrder:\s*([0-9A-Fa-f,]+)", out)
+        if m_ref and m_ord:
+            ref_id = m_ref.group(1).upper()
+            order = [x.strip().upper() for x in m_ord.group(1).split(",") if x.strip()]
+            if order and order[0] != ref_id:
+                new_order = [ref_id] + [x for x in order if x != ref_id]
+                subprocess.run(["sudo", "-n", efibin, "-o", ",".join(new_order)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+    except Exception:
+        pass
+
+
 def main():
+    threading.Thread(target=_restore_default_boot_order_linux, daemon=True).start()
     try:
         cfg = load_config()
         OPENDECK.sync_device_from_config(cfg)
