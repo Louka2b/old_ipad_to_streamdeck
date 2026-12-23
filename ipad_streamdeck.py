@@ -1414,9 +1414,10 @@ def _init_usb_bridge():
             master, slave = pty.openpty()
             env = os.environ.copy()
             env["TERM"] = "dumb"
-            env["PS1"] = r"\u@\h:\w$ "
+            env["PS1"] = r"[\w] $ "
+            env["PROMPT_COMMAND"] = ""
             self.proc = subprocess.Popen(
-                ["/bin/bash", "-i"],
+                ["/bin/bash", "--norc", "--noprofile", "-i"],
                 stdin=slave, stdout=slave, stderr=slave,
                 cwd=os.path.expanduser("~"),
                 env=env,

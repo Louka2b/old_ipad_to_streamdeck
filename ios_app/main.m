@@ -257,6 +257,8 @@ static float parseWidgetPercent(NSString *val) {
     UIView *_termInputBar;
     UITextField *_termField;
     NSMutableString *_termBuffer;
+    NSMutableArray *_termHistory;
+    NSInteger _termHistIdx;
     UILabel *_bigClockLabel;
     UILabel *_bigDateLabel;
     UIImageView *_npArtView;
@@ -881,10 +883,13 @@ static float parseWidgetPercent(NSString *val) {
     CGRect b = self.view.bounds;
     CGFloat w = b.size.width;
     CGFloat h = b.size.height;
-    UIColor *termBg = [UIColor colorWithRed:0.04f green:0.05f blue:0.07f alpha:1.0f];
-    UIColor *barBg = [UIColor colorWithRed:0.085f green:0.10f blue:0.135f alpha:1.0f];
+    UIColor *termBg = [UIColor colorWithRed:0.047f green:0.055f blue:0.075f alpha:1.0f];
+    UIColor *hdrBg = [UIColor colorWithRed:0.078f green:0.092f blue:0.125f alpha:1.0f];
+    UIColor *sepCol = [UIColor colorWithRed:0.14f green:0.17f blue:0.23f alpha:1.0f];
 
     _termBuffer = [[NSMutableString alloc] initWithCapacity:8192];
+    _termHistory = [[NSMutableArray alloc] init];
+    _termHistIdx = 0;
 
     _termOverlay = [[UIView alloc] initWithFrame:b];
     _termOverlay.backgroundColor = termBg;
@@ -892,104 +897,169 @@ static float parseWidgetPercent(NSString *val) {
     _termOverlay.hidden = YES;
     _termOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 
-    // Top bar
-    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 46)];
-    hdr.backgroundColor = barBg;
+    // Clean macOS/Warp-style header bar
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 48)];
+    hdr.backgroundColor = hdrBg;
     hdr.opaque = YES;
     [_termOverlay addSubview:hdr];
 
-    UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 10, 320, 26)];
-    tLbl.backgroundColor = barBg;
+    // Subtle traffic-light status dots (red dot also closes!)
+    UIColor *dotCols[3] = {
+        [UIColor colorWithRed:0.95f green:0.35f blue:0.33f alpha:1.0f],
+        [UIColor colorWithRed:0.96f green:0.74f blue:0.25f alpha:1.0f],
+        [UIColor colorWithRed:0.28f green:0.82f blue:0.45f alpha:1.0f]
+    };
+    for (int d = 0; d < 3; d++) {
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(18 + d * 20, 18, 12, 12)];
+        dot.backgroundColor = dotCols[d];
+        dot.layer.cornerRadius = 6.0f;
+        [hdr addSubview:dot];
+        [dot release];
+    }
+
+    UILabel *tLbl = [[UILabel alloc] initWithFrame:CGRectMake(88, 11, 280, 26)];
+    tLbl.backgroundColor = hdrBg;
     tLbl.opaque = YES;
     tLbl.font = [UIFont fontWithName:@"Courier-Bold" size:16.0f] ?: [UIFont boldSystemFontOfSize:16.0f];
-    tLbl.textColor = [UIColor colorWithRed:0.35f green:0.92f blue:0.56f alpha:1.0f];
-    tLbl.text = @">_ Terminal PC (bash)";
+    tLbl.textColor = [UIColor colorWithRed:0.88f green:0.92f blue:0.97f alpha:1.0f];
+    tLbl.text = @"Terminal PC — bash";
     [hdr addSubview:tLbl];
     [tLbl release];
 
     UIButton *ctrlCBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    ctrlCBtn.frame = CGRectMake(w - 284, 8, 82, 30);
-    ctrlCBtn.backgroundColor = [UIColor colorWithRed:0.24f green:0.18f blue:0.14f alpha:1.0f];
+    ctrlCBtn.frame = CGRectMake(w - 290, 9, 84, 30);
+    ctrlCBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.14f blue:0.12f alpha:1.0f];
     ctrlCBtn.layer.cornerRadius = 8.0f;
-    ctrlCBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    ctrlCBtn.layer.borderWidth = 1.0f;
+    ctrlCBtn.layer.borderColor = [UIColor colorWithRed:0.88f green:0.55f blue:0.22f alpha:1.0f].CGColor;
+    ctrlCBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     [ctrlCBtn setTitle:@"Ctrl+C" forState:UIControlStateNormal];
-    [ctrlCBtn setTitleColor:[UIColor colorWithRed:1.0f green:0.70f blue:0.35f alpha:1.0f] forState:UIControlStateNormal];
+    [ctrlCBtn setTitleColor:[UIColor colorWithRed:1.0f green:0.74f blue:0.38f alpha:1.0f] forState:UIControlStateNormal];
     [ctrlCBtn addTarget:self action:@selector(onTermCtrlC) forControlEvents:UIControlEventTouchUpInside];
     [hdr addSubview:ctrlCBtn];
 
     UIButton *clearBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    clearBtn.frame = CGRectMake(w - 194, 8, 82, 30);
-    clearBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.26f alpha:1.0f];
+    clearBtn.frame = CGRectMake(w - 198, 9, 82, 30);
+    clearBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.16f blue:0.22f alpha:1.0f];
     clearBtn.layer.cornerRadius = 8.0f;
-    clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    clearBtn.layer.borderWidth = 1.0f;
+    clearBtn.layer.borderColor = sepCol.CGColor;
+    clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     [clearBtn setTitle:@"Clear" forState:UIControlStateNormal];
-    [clearBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [clearBtn setTitleColor:[UIColor colorWithRed:0.82f green:0.86f blue:0.93f alpha:1.0f] forState:UIControlStateNormal];
     [clearBtn addTarget:self action:@selector(onTermClear) forControlEvents:UIControlEventTouchUpInside];
     [hdr addSubview:clearBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    closeBtn.frame = CGRectMake(w - 104, 8, 90, 30);
-    closeBtn.backgroundColor = [UIColor colorWithRed:0.78f green:0.20f blue:0.20f alpha:1.0f];
+    closeBtn.frame = CGRectMake(w - 108, 9, 92, 30);
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.76f green:0.20f blue:0.22f alpha:1.0f];
     closeBtn.layer.cornerRadius = 8.0f;
-    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [closeBtn addTarget:self action:@selector(onCloseTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
     [hdr addSubview:closeBtn];
+
+    UIView *hdrSep = [[UIView alloc] initWithFrame:CGRectMake(0, 47, w, 1)];
+    hdrSep.backgroundColor = sepCol;
+    hdrSep.opaque = YES;
+    [hdr addSubview:hdrSep];
+    [hdrSep release];
     [hdr release];
 
-    // Output text view
-    _termOutput = [[UITextView alloc] initWithFrame:CGRectMake(8, 50, w - 16, h - 50 - 56)];
+    // Output console area with clean margins
+    CGFloat barH = 92.0f; // 36px quick pills + 56px command input
+    _termOutput = [[UITextView alloc] initWithFrame:CGRectMake(12, 52, w - 24, h - 52 - barH)];
     _termOutput.backgroundColor = termBg;
     _termOutput.opaque = YES;
     _termOutput.editable = NO;
     _termOutput.font = [UIFont fontWithName:@"Courier" size:15.0f] ?: [UIFont systemFontOfSize:15.0f];
-    _termOutput.textColor = [UIColor colorWithRed:0.86f green:0.90f blue:0.95f alpha:1.0f];
+    _termOutput.textColor = [UIColor colorWithRed:0.89f green:0.93f blue:0.97f alpha:1.0f];
     _termOutput.text = @"";
     [_termOverlay addSubview:_termOutput];
     [_termOutput release];
 
-    // Bottom input bar (moves above keyboard automatically)
-    _termInputBar = [[UIView alloc] initWithFrame:CGRectMake(0, h - 54, w, 54)];
-    _termInputBar.backgroundColor = barBg;
+    // Bottom bar: quick shortcut pills + clean command input (slides smoothly above keyboard)
+    _termInputBar = [[UIView alloc] initWithFrame:CGRectMake(0, h - barH, w, barH)];
+    _termInputBar.backgroundColor = hdrBg;
     _termInputBar.opaque = YES;
     [_termOverlay addSubview:_termInputBar];
     [_termInputBar release];
 
-    UILabel *promptLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 12, 22, 30)];
-    promptLbl.backgroundColor = barBg;
+    UIView *topSep = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 1)];
+    topSep.backgroundColor = sepCol;
+    topSep.opaque = YES;
+    [_termInputBar addSubview:topSep];
+    [topSep release];
+
+    // Row 1: Quick bash shortcut pills + History Up button
+    NSArray *qCmds = [NSArray arrayWithObjects:@"ls -la", @"cd ..", @"df -h", @"free -h", @"uptime", @"ip -br a", nil];
+    CGFloat qx = 14.0f;
+    for (int i = 0; i < (int)[qCmds count]; i++) {
+        NSString *qc = [qCmds objectAtIndex:i];
+        CGFloat qw = 82.0f;
+        UIButton *qb = [UIButton buttonWithType:UIButtonTypeCustom];
+        qb.frame = CGRectMake(qx, 6, qw, 26);
+        qb.tag = i;
+        qb.backgroundColor = [UIColor colorWithRed:0.12f green:0.145f blue:0.20f alpha:1.0f];
+        qb.layer.cornerRadius = 7.0f;
+        qb.layer.borderWidth = 1.0f;
+        qb.layer.borderColor = sepCol.CGColor;
+        qb.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:12.0f] ?: [UIFont boldSystemFontOfSize:12.0f];
+        [qb setTitle:qc forState:UIControlStateNormal];
+        [qb setTitleColor:[UIColor colorWithRed:0.75f green:0.84f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
+        [qb addTarget:self action:@selector(onTermQuickCmdTap:) forControlEvents:UIControlEventTouchUpInside];
+        [_termInputBar addSubview:qb];
+        qx += qw + 8.0f;
+    }
+
+    UIButton *histBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    histBtn.frame = CGRectMake(w - 114, 6, 100, 26);
+    histBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.17f blue:0.24f alpha:1.0f];
+    histBtn.layer.cornerRadius = 7.0f;
+    histBtn.layer.borderWidth = 1.0f;
+    histBtn.layer.borderColor = sepCol.CGColor;
+    histBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+    [histBtn setTitle:@"^ Precedent" forState:UIControlStateNormal];
+    [histBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.84f blue:0.94f alpha:1.0f] forState:UIControlStateNormal];
+    [histBtn addTarget:self action:@selector(onTermHistoryUp) forControlEvents:UIControlEventTouchUpInside];
+    [_termInputBar addSubview:histBtn];
+
+    // Row 2: Prompt + TextField + Send button
+    UILabel *promptLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 44, 20, 36)];
+    promptLbl.backgroundColor = hdrBg;
     promptLbl.opaque = YES;
-    promptLbl.font = [UIFont fontWithName:@"Courier-Bold" size:18.0f] ?: [UIFont boldSystemFontOfSize:18.0f];
-    promptLbl.textColor = [UIColor colorWithRed:0.35f green:0.92f blue:0.56f alpha:1.0f];
+    promptLbl.font = [UIFont fontWithName:@"Courier-Bold" size:19.0f] ?: [UIFont boldSystemFontOfSize:19.0f];
+    promptLbl.textColor = [UIColor colorWithRed:0.30f green:0.88f blue:0.52f alpha:1.0f];
     promptLbl.text = @"$";
     [_termInputBar addSubview:promptLbl];
     [promptLbl release];
 
-    _termField = [[UITextField alloc] initWithFrame:CGRectMake(38, 9, w - 160, 36)];
-    _termField.backgroundColor = [UIColor colorWithRed:0.05f green:0.06f blue:0.09f alpha:1.0f];
+    _termField = [[UITextField alloc] initWithFrame:CGRectMake(38, 44, w - 162, 38)];
+    _termField.backgroundColor = termBg;
     _termField.textColor = [UIColor whiteColor];
     _termField.font = [UIFont fontWithName:@"Courier" size:16.0f] ?: [UIFont systemFontOfSize:16.0f];
     _termField.borderStyle = UITextBorderStyleNone;
-    _termField.layer.cornerRadius = 8.0f;
-    _termField.layer.borderWidth = 1.0f;
-    _termField.layer.borderColor = [UIColor colorWithRed:0.22f green:0.27f blue:0.36f alpha:1.0f].CGColor;
+    _termField.layer.cornerRadius = 9.0f;
+    _termField.layer.borderWidth = 1.5f;
+    _termField.layer.borderColor = [UIColor colorWithRed:0.20f green:0.25f blue:0.35f alpha:1.0f].CGColor;
     _termField.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
-    UIView *padL = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 36)];
+    UIView *padL = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 38)];
     _termField.leftView = padL;
     _termField.leftViewMode = UITextFieldViewModeAlways;
     [padL release];
     _termField.autocorrectionType = UITextAutocorrectionTypeNo;
     _termField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     _termField.returnKeyType = UIReturnKeySend;
-    _termField.placeholder = @"Tape une commande bash...";
+    _termField.placeholder = @"Commande bash...";
     _termField.delegate = self;
     [_termInputBar addSubview:_termField];
     [_termField release];
 
     UIButton *sendBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    sendBtn.frame = CGRectMake(w - 112, 9, 98, 36);
-    sendBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.46f blue:0.92f alpha:1.0f];
-    sendBtn.layer.cornerRadius = 8.0f;
+    sendBtn.frame = CGRectMake(w - 114, 44, 100, 38);
+    sendBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.48f blue:0.94f alpha:1.0f];
+    sendBtn.layer.cornerRadius = 9.0f;
     sendBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
     [sendBtn setTitle:@"Envoyer" forState:UIControlStateNormal];
     [sendBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
@@ -1001,6 +1071,22 @@ static float parseWidgetPercent(NSString *val) {
 
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+}
+
+- (void)onTermQuickCmdTap:(UIButton *)sender {
+    NSString *cmd = [sender titleForState:UIControlStateNormal];
+    if (!cmd || [cmd length] == 0) return;
+    NSString *line = [cmd stringByAppendingString:@"\n"];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if ([d length] > 0) {
+        [self sendFrameType:MSG_TERM_IN payload:[d bytes] length:(uint32_t)[d length]];
+    }
+}
+
+- (void)onTermHistoryUp {
+    if ([_termHistory count] == 0) return;
+    if (_termHistIdx > 0) _termHistIdx--;
+    _termField.text = [_termHistory objectAtIndex:_termHistIdx];
 }
 
 - (void)onOpenTerminalOverlay {
@@ -1030,6 +1116,11 @@ static float parseWidgetPercent(NSString *val) {
 
 - (void)onTermSendTap {
     NSString *cmd = _termField.text ?: @"";
+    if ([cmd length] > 0) {
+        [_termHistory addObject:cmd];
+        if ([_termHistory count] > 30) [_termHistory removeObjectAtIndex:0];
+        _termHistIdx = [_termHistory count];
+    }
     NSString *line = [cmd stringByAppendingString:@"\n"];
     NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
     if ([d length] > 0) {
@@ -1066,10 +1157,13 @@ static float parseWidgetPercent(NSString *val) {
     CGFloat kbH = kbLocal.size.height;
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
-    CGFloat barY = h - kbH - 54.0f;
+    CGFloat barH = 92.0f;
+    CGFloat barY = h - kbH - barH;
     if (barY < 100.0f) barY = 100.0f;
-    _termInputBar.frame = CGRectMake(0, barY, w, 54.0f);
-    _termOutput.frame = CGRectMake(8, 50, w - 16, barY - 52.0f);
+    [UIView animateWithDuration:0.22 animations:^{
+        _termInputBar.frame = CGRectMake(0, barY, w, barH);
+        _termOutput.frame = CGRectMake(12, 52, w - 24, barY - 54.0f);
+    }];
     if ([_termBuffer length] > 0) {
         [_termOutput scrollRangeToVisible:NSMakeRange([_termBuffer length] - 1, 1)];
     }
@@ -1079,8 +1173,11 @@ static float parseWidgetPercent(NSString *val) {
     if (!_termOverlay) return;
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
-    _termInputBar.frame = CGRectMake(0, h - 54.0f, w, 54.0f);
-    _termOutput.frame = CGRectMake(8, 50, w - 16, h - 50.0f - 56.0f);
+    CGFloat barH = 92.0f;
+    [UIView animateWithDuration:0.20 animations:^{
+        _termInputBar.frame = CGRectMake(0, h - barH, w, barH);
+        _termOutput.frame = CGRectMake(12, 52, w - 24, h - 52.0f - barH);
+    }];
 }
 
 // ---------------------------------------------------------------------------
