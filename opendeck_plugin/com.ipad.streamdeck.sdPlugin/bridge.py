@@ -9,6 +9,7 @@ OpenDeck Device Plugin Bridge for iPad Stream Deck.
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import socket
@@ -16,10 +17,12 @@ import struct
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
+from urllib.parse import urlparse
 
 SERVER_URL = os.environ.get("IPAD_DECK_SERVER", "http://127.0.0.1:8765").rstrip("/")
+_PARSED_URL = urlparse(SERVER_URL)
+SERVER_HOST = _PARSED_URL.hostname or "127.0.0.1"
+SERVER_PORT = _PARSED_URL.port or 8765
 
 
 class SimpleWSClient:
@@ -36,6 +39,10 @@ class SimpleWSClient:
     def connect(self, timeout=10):
         self.sock = socket.create_connection((self.host, self.port), timeout=timeout)
         self.sock.settimeout(None)
+        try:
+            self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         req = (
             f"GET {self.path} HTTP/1.1\r\n"
@@ -146,22 +153,67 @@ def parse_args(argv):
     return args
 
 
+class KeepAliveHTTP:
+    """Persistent HTTP/1.1 Keep-Alive client with TCP_NODELAY for <1ms local IPC."""
+
+    def __init__(self, host, port, timeout=5):
+        self.host = host
+        self.port = int(port)
+        self.timeout = timeout
+        self.conn = None
+
+    def _ensure(self):
+        if self.conn is None:
+            self.conn = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+            self.conn.connect()
+            try:
+                self.conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
+
+    def close(self):
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+            self.conn = None
+
+    def request_json(self, method, path, payload=None):
+        body = json.dumps(payload).encode("utf-8") if payload is not None else None
+        headers = {"Connection": "keep-alive"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(body))
+        for attempt in range(2):
+            try:
+                self._ensure()
+                self.conn.request(method, path, body=body, headers=headers)
+                resp = self.conn.getresponse()
+                raw = resp.read()
+                if resp.status >= 400:
+                    raise ConnectionError(f"HTTP {resp.status}")
+                return json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception:
+                self.close()
+                if attempt == 1:
+                    raise
+
+
 def http_post_json(path, payload, timeout=5):
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        SERVER_URL + path,
-        data=data,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    c = KeepAliveHTTP(SERVER_HOST, SERVER_PORT, timeout=timeout)
+    try:
+        return c.request_json("POST", path, payload)
+    finally:
+        c.close()
 
 
 def http_get_json(path, timeout=25):
-    req = urllib.request.Request(SERVER_URL + path, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    c = KeepAliveHTTP(SERVER_HOST, SERVER_PORT, timeout=timeout)
+    try:
+        return c.request_json("GET", path)
+    finally:
+        c.close()
 
 
 class OpenDeckBridge:
@@ -176,6 +228,11 @@ class OpenDeckBridge:
         self.columns = 5
         self.registered = False
         self.running = True
+        self._ev_lock = threading.Lock()
+        self._ev_cond = threading.Condition(self._ev_lock)
+        self._pending_clear = False
+        self._pending_images = {}  # position -> msg dict
+        self._pending_brightness = None
 
     def send_ws(self, obj):
         if self.ws and not self.ws.closed:
@@ -208,40 +265,92 @@ class OpenDeckBridge:
         time.sleep(0.15)
         self.send_ws({"event": "rerenderImages", "payload": self.device_id})
 
-    def poll_ipad_server_loop(self):
-        while self.running:
-            try:
-                res = http_get_json("/api/opendeck/poll?device=" + self.device_id, timeout=20)
-                if not res:
-                    continue
-                desired = res.get("device")
-                if desired:
-                    n_name = desired.get("name", self.device_name)
-                    n_rows = int(desired.get("rows", self.rows))
-                    n_cols = int(desired.get("columns", self.columns))
-                    if (not self.registered) or n_name != self.device_name or n_rows != self.rows or n_cols != self.columns:
-                        self.register_device(n_name, n_rows, n_cols)
+    def _queue_bridge_event(self, msg):
+        ev = msg.get("event")
+        with self._ev_cond:
+            if ev == "setImage":
+                pos = msg.get("position")
+                img = msg.get("image")
+                if pos is None and img is None:
+                    self._pending_images.clear()
+                    self._pending_clear = True
+                elif pos is not None:
+                    self._pending_images[pos] = msg
+            elif ev == "setBrightness":
+                self._pending_brightness = msg
+            self._ev_cond.notify()
 
-                for ev in res.get("events", []):
-                    etype = ev.get("event")
-                    if etype in ("keyDown", "keyUp"):
-                        self.send_ws({
-                            "event": etype,
-                            "payload": {
-                                "device": self.device_id,
-                                "position": int(ev.get("position", 0)),
-                            },
-                        })
-                    elif etype == "rerenderImages":
-                        self.send_ws({"event": "rerenderImages", "payload": self.device_id})
-                    elif etype == "resize":
-                        self.register_device(
-                            ev.get("name", self.device_name),
-                            ev.get("rows", self.rows),
-                            ev.get("columns", self.columns),
-                        )
-            except Exception:
-                time.sleep(1.5)
+    def _event_sender_loop(self):
+        client = KeepAliveHTTP(SERVER_HOST, SERVER_PORT, timeout=5)
+        try:
+            while self.running:
+                batch = []
+                with self._ev_cond:
+                    while self.running and not self._pending_clear and not self._pending_images and self._pending_brightness is None:
+                        self._ev_cond.wait(timeout=1.0)
+                    if not self.running:
+                        break
+                    if self._pending_clear:
+                        batch.append({"event": "setImage", "position": None, "image": None})
+                        self._pending_clear = False
+                    if self._pending_brightness is not None:
+                        batch.append(self._pending_brightness)
+                        self._pending_brightness = None
+                    if self._pending_images:
+                        batch.extend(self._pending_images.values())
+                        self._pending_images.clear()
+                if not batch:
+                    continue
+                payload = batch[0] if len(batch) == 1 else batch
+                for attempt in range(2):
+                    try:
+                        client.request_json("POST", "/api/opendeck/event", payload)
+                        break
+                    except Exception:
+                        if attempt == 0:
+                            time.sleep(0.05)
+        finally:
+            client.close()
+
+    def poll_ipad_server_loop(self):
+        client = KeepAliveHTTP(SERVER_HOST, SERVER_PORT, timeout=20)
+        try:
+            while self.running:
+                try:
+                    res = client.request_json("GET", "/api/opendeck/poll?device=" + self.device_id)
+                    if not res:
+                        continue
+                    desired = res.get("device")
+                    if desired:
+                        n_name = desired.get("name", self.device_name)
+                        n_rows = int(desired.get("rows", self.rows))
+                        n_cols = int(desired.get("columns", self.columns))
+                        if (not self.registered) or n_name != self.device_name or n_rows != self.rows or n_cols != self.columns:
+                            self.register_device(n_name, n_rows, n_cols)
+
+                    for ev in res.get("events", []):
+                        etype = ev.get("event")
+                        if etype in ("keyDown", "keyUp"):
+                            self.send_ws({
+                                "event": etype,
+                                "payload": {
+                                    "device": self.device_id,
+                                    "position": int(ev.get("position", 0)),
+                                },
+                            })
+                        elif etype == "rerenderImages":
+                            self.send_ws({"event": "rerenderImages", "payload": self.device_id})
+                        elif etype == "resize":
+                            self.register_device(
+                                ev.get("name", self.device_name),
+                                ev.get("rows", self.rows),
+                                ev.get("columns", self.columns),
+                            )
+                except Exception:
+                    client.close()
+                    time.sleep(1.0)
+        finally:
+            client.close()
 
     def run(self):
         self.ws = SimpleWSClient("127.0.0.1", self.port)
@@ -268,8 +377,8 @@ class OpenDeckBridge:
         except Exception:
             pass
 
-        t = threading.Thread(target=self.poll_ipad_server_loop, daemon=True)
-        t.start()
+        threading.Thread(target=self.poll_ipad_server_loop, daemon=True).start()
+        threading.Thread(target=self._event_sender_loop, daemon=True).start()
 
         try:
             while self.running:
@@ -282,15 +391,11 @@ class OpenDeckBridge:
                     continue
                 ev = msg.get("event")
                 if ev in ("setImage", "setBrightness"):
-                    for attempt in range(2):
-                        try:
-                            http_post_json("/api/opendeck/event", msg, timeout=4)
-                            break
-                        except Exception:
-                            if attempt == 0:
-                                time.sleep(0.08)
+                    self._queue_bridge_event(msg)
         finally:
             self.running = False
+            with self._ev_cond:
+                self._ev_cond.notify_all()
             try:
                 http_post_json("/api/opendeck/event", {"event": "bridgeDisconnected", "device": self.device_id}, timeout=1)
             except Exception:

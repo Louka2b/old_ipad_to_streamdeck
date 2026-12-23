@@ -133,6 +133,11 @@ def usbmux_connect(device_id, port):
     resp = _usbmux_recv(s)
     if resp.get("MessageType") == "Result" and resp.get("Number", -1) == 0:
         s.settimeout(None)
+        if IS_WINDOWS:
+            try:
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
         return s
     s.close()
     raise ConnectionError("usbmuxd connect failed: " + str(resp))
@@ -157,10 +162,15 @@ class USBDeckBridge:
         self.device_serial = None
         self._sent_app_icons = set()
         self._running = True
+        self._od_lock = threading.Lock()
+        self._od_cond = threading.Condition(self._od_lock)
+        self._od_clear_pending = False
+        self._od_img_pending = {}  # pos -> raw_bytes
 
     def start(self):
         threading.Thread(target=self._connect_loop, daemon=True).start()
         threading.Thread(target=self._widget_push_loop, daemon=True).start()
+        threading.Thread(target=self._od_sender_loop, daemon=True).start()
 
     def send_frame(self, msg_type, payload=b""):
         with self.send_lock:
@@ -229,13 +239,41 @@ class USBDeckBridge:
     def push_od_image(self, pos, raw_bytes):
         if not self.connected:
             return
-        payload = struct.pack(">B", int(pos)) + (raw_bytes or b"")
-        self.send_frame(MSG_OD_IMG, payload)
+        with self._od_cond:
+            self._od_img_pending[int(pos)] = raw_bytes or b""
+            self._od_cond.notify()
 
     def push_od_clear(self):
         if not self.connected:
             return
-        self.send_frame(MSG_OD_CLEAR, b"")
+        with self._od_cond:
+            self._od_img_pending.clear()
+            self._od_clear_pending = True
+            self._od_cond.notify()
+
+    def _od_sender_loop(self):
+        while self._running:
+            clear = False
+            items = []
+            with self._od_cond:
+                while self._running and not self._od_clear_pending and not self._od_img_pending:
+                    self._od_cond.wait(timeout=1.0)
+                if not self._running:
+                    break
+                clear = self._od_clear_pending
+                self._od_clear_pending = False
+                if self._od_img_pending:
+                    items = list(self._od_img_pending.items())
+                    self._od_img_pending.clear()
+            if not self.connected:
+                continue
+            if clear:
+                self.send_frame(MSG_OD_CLEAR, b"")
+            for pos, raw_bytes in items:
+                if not self.connected:
+                    break
+                payload = struct.pack(">B", int(pos)) + raw_bytes
+                self.send_frame(MSG_OD_IMG, payload)
 
     def push_artwork(self, raw_bytes):
         if not self.connected or not raw_bytes:
@@ -260,6 +298,9 @@ class USBDeckBridge:
     def _drop_connection(self):
         self.connected = False
         self._sent_app_icons.clear()
+        with self._od_cond:
+            self._od_clear_pending = False
+            self._od_img_pending.clear()
         if self.sock:
             try:
                 self.sock.close()

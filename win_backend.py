@@ -284,9 +284,9 @@ def _poll_lhm_http():
     import re as _re
     import urllib.request as _ur
     try:
-        data = _json.loads(_ur.urlopen("http://127.0.0.1:8085/data.json", timeout=1.5).read().decode("utf-8", "replace"))
+        data = _json.loads(_ur.urlopen("http://127.0.0.1:8085/data.json", timeout=1.0).read().decode("utf-8", "replace"))
     except Exception:
-        return False
+        return False, False
     f = {}
 
     def num(val):
@@ -319,6 +319,15 @@ def _poll_lhm_http():
                     f["gp"] = v
                 elif grp == "clocks" and is_gpu and nl == "gpu core":
                     f["gc"] = v
+                elif grp == "load" and is_gpu:
+                    if nl == "gpu core":
+                        f["gu"] = v
+                    elif nl == "d3d 3d" and "gu" not in f:
+                        f["gu"] = v
+                    elif "video encode" in nl or "video codec" in nl:
+                        f["ge"] = max(f.get("ge", 0.0), v)
+                    elif "video decode" in nl:
+                        f["gd"] = max(f.get("gd", 0.0), v)
                 elif grp == "data" and is_gpu:
                     if nl == "gpu memory used":
                         f["vu"] = v
@@ -329,7 +338,7 @@ def _poll_lhm_http():
 
     walk(data, [])
     if not f:
-        return False
+        return False, False
     with _gpu_lock:
         if "cpu" in f:
             _gpu_cache["cpu_temp"] = f"{int(round(f['cpu']))}°C"
@@ -342,9 +351,15 @@ def _poll_lhm_http():
         if "gc" in f:
             mhz = int(f["gc"])
             _gpu_cache["clk"] = f"{mhz / 1000.0:.2f} GHz" if mhz >= 1000 else f"{mhz} MHz"
+        if "gu" in f:
+            _gpu_cache["usage"] = f"{max(0, min(100, int(round(f['gu']))))}%"
+        if "ge" in f:
+            _gpu_cache["enc"] = f"{max(0, min(100, int(round(f['ge']))))}%"
+        if "gd" in f:
+            _gpu_cache["dec"] = f"{max(0, min(100, int(round(f['gd']))))}%"
         if "vu" in f and "vt" in f and f["vt"] > 0:
             _gpu_cache["vram"] = f"{f['vu'] / 1024.0:.1f}/{round(f['vt'] / 1024.0)}G"
-    return True
+    return True, ("gu" in f)
 
 
 def _poll_acpi_cpu_temp():
@@ -359,8 +374,10 @@ def _poll_acpi_cpu_temp():
         if out:
             with _gpu_lock:
                 _gpu_cache["cpu_temp"] = f"{int(float(out) / 10.0 - 273.15)}°C"
+            return True
     except Exception:
         pass
+    return False
 
 
 _gpu_poller_started = False
@@ -373,17 +390,35 @@ def _ensure_gpu_poller():
     _gpu_poller_started = True
 
     def _loop():
+        has_nvidia = bool(shutil.which("nvidia-smi"))
+        lhm_next_try = 0.0
+        pdh_next_try = 0.0
+        acpi_tried = False
         while True:
             try:
-                nv = _poll_nvidia_smi()
-                if not nv:
+                now = time.monotonic()
+                lhm_ok = False
+                lhm_has_gpu = False
+                if now >= lhm_next_try:
+                    lhm_ok, lhm_has_gpu = _poll_lhm_http()
+                    if not lhm_ok:
+                        # Back off 20s if LHM web server is not running (avoids Windows TCP refused delay)
+                        lhm_next_try = now + 20.0
+
+                nv = False
+                if has_nvidia and not lhm_has_gpu:
+                    nv = _poll_nvidia_smi()
+
+                # Only fall back to PowerShell PDH/WMI when neither LHM nor nvidia-smi gave GPU stats,
+                # and throttle to every 6s so we never hammer Windows CPU with PowerShell cold starts.
+                if not lhm_has_gpu and not nv and now >= pdh_next_try:
                     _poll_windows_pdh_and_lhm()
-                # CPU/NVMe temps: LHM web server first, then WMI (inside PDH poll), then ACPI
-                if not _poll_lhm_http():
-                    if nv:
-                        _poll_windows_pdh_and_lhm()
-                    if _gpu_cache["cpu_temp"].startswith("--"):
-                        _poll_acpi_cpu_temp()
+                    pdh_next_try = time.monotonic() + 6.0
+
+                # Try ACPI CPU temp at most once if still missing (usually requires admin)
+                if not lhm_ok and not acpi_tried and _gpu_cache["cpu_temp"].startswith("--"):
+                    acpi_tried = True
+                    _poll_acpi_cpu_temp()
             except Exception:
                 pass
             time.sleep(2.5)
@@ -503,7 +538,13 @@ def toggle_all_mic_mute():
         return False, "Micro introuvable"
 
 
-def read_audio_sinks():
+_sinks_cache = {"ts": 0.0, "data": []}
+
+
+def read_audio_sinks(force=False):
+    now = time.monotonic()
+    if not force and _sinks_cache["data"] and (now - _sinks_cache["ts"]) < 6.0:
+        return list(_sinks_cache["data"])
     sinks = []
     ipad_active = is_ipad_speaker_active()
     try:
@@ -533,13 +574,17 @@ def read_audio_sinks():
         "label": "iPad 1 (Haut-parleur)",
         "active": ipad_active,
     })
-    return sinks[:6]
+    res = sinks[:6]
+    _sinks_cache["ts"] = now
+    _sinks_cache["data"] = res
+    return list(res)
 
 
 def set_default_audio_sink(sink_id):
     global _ipad_sink_active
     if not sink_id:
         return
+    _sinks_cache["ts"] = 0.0
     if sink_id == "ipad_speaker":
         with _ipad_sink_lock:
             _ipad_sink_active = True

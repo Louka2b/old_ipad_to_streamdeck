@@ -8,6 +8,7 @@ iPad 1 (iOS 5.1.1) Ultra-Customizable Stream Deck Server + Native OpenDeck Bridg
 """
 
 import base64
+import hashlib
 import io
 import json
 import mimetypes
@@ -110,6 +111,7 @@ class OpenDeckState:
         self.last_seen = 0.0
         self.device = {"id": "ip-ipad1", "name": "iPad Stream Deck", "rows": 3, "columns": 5}
         self.images_raw = {}      # str(position) -> (bytes, content_type)
+        self.image_hashes = {}    # str(position) -> bytes digest of data_uri
         self.image_versions = {}  # str(position) -> int
         self.brightness = 100
         self.version = 1
@@ -146,54 +148,80 @@ class OpenDeckState:
             self.pending_events.clear()
             return evs, dict(self.device)
 
-    def handle_bridge_event(self, msg):
-        ev = msg.get("event")
-        usb_action = None
+    def handle_bridge_event(self, payload):
+        msgs = payload if isinstance(payload, list) else [payload]
+        usb_actions = []
+        changed = False
         with self.lock:
             self.last_seen = time.time()
-            if ev == "bridgeConnected":
-                self.connected = True
-                if msg.get("rows"):
-                    self.device["rows"] = int(msg["rows"])
-                if msg.get("columns"):
-                    self.device["columns"] = int(msg["columns"])
-                if msg.get("name"):
-                    self.device["name"] = msg["name"]
-                self.version += 1
-            elif ev == "bridgeDisconnected":
-                self.connected = False
-                self.version += 1
-            elif ev == "setBrightness":
-                self.connected = True
-                self.brightness = max(10, min(100, int(msg.get("brightness", 100))))
-                self.version += 1
-            elif ev == "setImage":
-                self.connected = True
-                pos = msg.get("position")
-                img = msg.get("image")
-                if pos is None and img is None:
-                    self.images_raw.clear()
-                    self.image_versions.clear()
-                    usb_action = ("clear", None, None)
-                elif pos is not None:
-                    key = str(pos)
-                    if img:
-                        raw_bytes, ctype = decode_image_for_ios5(img)
-                        if raw_bytes:
-                            self.images_raw[key] = (raw_bytes, ctype)
-                            self.image_versions[key] = self.image_versions.get(key, 0) + 1
-                            usb_action = ("img", int(pos), raw_bytes)
-                    else:
-                        self.images_raw.pop(key, None)
-                        self.image_versions.pop(key, None)
-                        usb_action = ("img", int(pos), b"")
-                self.version += 1
-        if usb_action and USB_BRIDGE is not None:
-            if usb_action[0] == "clear":
-                USB_BRIDGE.push_od_clear()
-            else:
-                USB_BRIDGE.push_od_image(usb_action[1], usb_action[2])
-        notify_state_change()
+            for msg in msgs:
+                if not isinstance(msg, dict):
+                    continue
+                ev = msg.get("event")
+                if ev == "bridgeConnected":
+                    self.connected = True
+                    if msg.get("rows"):
+                        self.device["rows"] = int(msg["rows"])
+                    if msg.get("columns"):
+                        self.device["columns"] = int(msg["columns"])
+                    if msg.get("name"):
+                        self.device["name"] = msg["name"]
+                    self.version += 1
+                    changed = True
+                elif ev == "bridgeDisconnected":
+                    self.connected = False
+                    self.version += 1
+                    changed = True
+                elif ev == "setBrightness":
+                    self.connected = True
+                    new_b = max(10, min(100, int(msg.get("brightness", 100))))
+                    if new_b != self.brightness:
+                        self.brightness = new_b
+                        self.version += 1
+                        changed = True
+                elif ev == "setImage":
+                    self.connected = True
+                    pos = msg.get("position")
+                    img = msg.get("image")
+                    if pos is None and img is None:
+                        if self.images_raw:
+                            self.images_raw.clear()
+                            self.image_hashes.clear()
+                            self.image_versions.clear()
+                            self.version += 1
+                            changed = True
+                        usb_actions.append(("clear", None, None))
+                    elif pos is not None:
+                        key = str(pos)
+                        if img:
+                            h = hashlib.blake2b(img.encode("latin1", "ignore"), digest_size=16).digest()
+                            if self.image_hashes.get(key) == h:
+                                continue
+                            raw_bytes, ctype = decode_image_for_ios5(img)
+                            if raw_bytes:
+                                self.images_raw[key] = (raw_bytes, ctype)
+                                self.image_hashes[key] = h
+                                self.image_versions[key] = self.image_versions.get(key, 0) + 1
+                                self.version += 1
+                                changed = True
+                                usb_actions.append(("img", int(pos), raw_bytes))
+                        else:
+                            if key not in self.images_raw and key not in self.image_hashes:
+                                continue
+                            self.images_raw.pop(key, None)
+                            self.image_hashes.pop(key, None)
+                            self.image_versions.pop(key, None)
+                            self.version += 1
+                            changed = True
+                            usb_actions.append(("img", int(pos), b""))
+        if usb_actions and USB_BRIDGE is not None:
+            for act in usb_actions:
+                if act[0] == "clear":
+                    USB_BRIDGE.push_od_clear()
+                else:
+                    USB_BRIDGE.push_od_image(act[1], act[2])
+        if changed:
+            notify_state_change()
 
     def get_image_bytes(self, pos_str):
         with self.lock:
@@ -1001,6 +1029,13 @@ def install_opendeck_plugin():
 class StreamDeckHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
+    def setup(self):
+        super().setup()
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except Exception:
+            pass
+
     def log_message(self, format, *args):
         path = args[0] if args else ""
         if "/api/state" in path or "/api/opendeck/poll" in path or "/api/opendeck/status" in path or "/api/opendeck/img/" in path:
@@ -1224,6 +1259,7 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     OPENDECK.device["rows"] = rows
                     OPENDECK.device["columns"] = cols
                     OPENDECK.images_raw.clear()
+                    OPENDECK.image_hashes.clear()
                     OPENDECK.image_versions.clear()
                     OPENDECK.version += 1
                 notify_state_change()

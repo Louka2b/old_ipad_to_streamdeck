@@ -596,99 +596,158 @@ class CiderNowPlaying:
         tok = self._get_token()
         return {"apptoken": tok} if tok else {}
 
-    _SMTC_PS = r"""
-$ErrorActionPreference='Stop'
+    _SMTC_LOOP_PS = r"""
+$ErrorActionPreference='SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 try {
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await($op,$type){ $t=$asTask.MakeGenericMethod($type); $n=$t.Invoke($null,@($op)); $n.Wait(-1) | Out-Null; $n.Result }
-[void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
-$mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
-$s = $mgr.GetCurrentSession()
-if ($s) {
-  $p = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
-  $art = ''
-  try {
-    [void][Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
-    if ($p.Thumbnail) {
-      $st = Await ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
-      $ms = New-Object System.IO.MemoryStream
-      [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st).CopyTo($ms)
-      $art = [Convert]::ToBase64String($ms.ToArray())
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+  function Await($op,$type){ $t=$asTask.MakeGenericMethod($type); $n=$t.Invoke($null,@($op)); $n.Wait(-1) | Out-Null; $n.Result }
+  [void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+  [void][Windows.Storage.Streams.IRandomAccessStreamWithContentType,Windows.Storage.Streams,ContentType=WindowsRuntime]
+  $mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+  $lastKey = ''
+  while ($true) {
+    $s = $mgr.GetCurrentSession()
+    if ($s) {
+      $p = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+      $t = [string]$p.Title
+      $a = [string]$p.Artist
+      $al = [string]$p.AlbumTitle
+      $key = "$t|$a|$al"
+      if ($key -ne $lastKey) {
+        $lastKey = $key
+        $art = ''
+        try {
+          if ($p.Thumbnail) {
+            $st = Await ($p.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+            $ms = New-Object System.IO.MemoryStream
+            [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st).CopyTo($ms)
+            $art = [Convert]::ToBase64String($ms.ToArray())
+          }
+        } catch {}
+        @{title=$t; artist=$a; album=$al; art=$art} | ConvertTo-Json -Compress
+      }
+    } elseif ($lastKey -ne '') {
+      $lastKey = ''
+      '{"title":"","artist":"","album":"","art":""}'
     }
-  } catch {}
-  @{title=$p.Title; artist=$p.Artist; album=$p.AlbumTitle; art=$art} | ConvertTo-Json -Compress
-}
+    Start-Sleep -Milliseconds 2000
+  }
 } catch {}
 """
-    _smtc_ts = 0.0
+
+    def _ensure_smtc_watcher(self):
+        if not IS_WINDOWS or getattr(self, "_smtc_started", False):
+            return
+        self._smtc_started = True
+        self._smtc_lock = threading.Lock()
+        self._smtc_info = {"title": "", "artist": "", "album": ""}
+        self._smtc_new_art = None
+
+        def _watch():
+            import base64
+            while True:
+                proc = None
+                try:
+                    proc = subprocess.Popen(
+                        ["powershell", "-NoProfile", "-NonInteractive", "-Command", self._SMTC_LOOP_PS],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=0x08000000,
+                    )
+                    for raw_line in proc.stdout:
+                        line = raw_line.decode("utf-8", "replace").strip()
+                        if not line.startswith("{"):
+                            continue
+                        try:
+                            d = json.loads(line)
+                        except Exception:
+                            continue
+                        info = {"title": d.get("title") or "", "artist": d.get("artist") or "", "album": d.get("album") or ""}
+                        b64 = d.get("art") or ""
+                        art_raw = None
+                        if b64:
+                            try:
+                                raw = base64.b64decode(b64)
+                                if HAS_PIL:
+                                    im = Image.open(io.BytesIO(raw)).convert("RGB")
+                                    im.thumbnail((200, 200))
+                                    buf = io.BytesIO()
+                                    im.save(buf, format="JPEG", quality=85)
+                                    raw = buf.getvalue()
+                                art_raw = raw
+                            except Exception:
+                                art_raw = None
+                        with self._smtc_lock:
+                            self._smtc_info = info
+                            if art_raw:
+                                self.art_bytes = art_raw
+                                self._smtc_new_art = art_raw
+                except Exception:
+                    pass
+                finally:
+                    if proc is not None:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                time.sleep(5.0)
+
+        threading.Thread(target=_watch, daemon=True).start()
 
     def _poll_smtc(self):
-        """Windows : musique en cours de n'importe quel lecteur (Spotify, navigateur, Cider...) via les controles multimedia."""
-        if not IS_WINDOWS or time.time() - self._smtc_ts < 3.5:
+        """Windows : musique en cours via watcher SMTC persistant (zero respawn PowerShell)."""
+        if not IS_WINDOWS:
             return None
-        self._smtc_ts = time.time()
-        try:
-            out = subprocess.check_output(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", self._SMTC_PS],
-                stderr=subprocess.DEVNULL, timeout=6.0, creationflags=0x08000000,
-            ).decode("utf-8", "replace").strip()
-            if out:
-                d = json.loads(out.splitlines()[-1])
-                old_key = (self.info.get("title"), self.info.get("artist"))
-                self.info = {"title": d.get("title") or "", "artist": d.get("artist") or "", "album": d.get("album") or ""}
-                b64 = d.get("art") or ""
-                if b64 and (old_key != (self.info["title"], self.info["artist"]) or not self.art_bytes):
-                    import base64
-                    raw = base64.b64decode(b64)
-                    if HAS_PIL:
-                        im = Image.open(io.BytesIO(raw)).convert("RGB")
-                        im.thumbnail((200, 200))
-                        buf = io.BytesIO()
-                        im.save(buf, format="JPEG", quality=85)
-                        raw = buf.getvalue()
-                    self.art_bytes = raw
-                    return raw
-        except Exception:
-            pass
-        return None
+        self._ensure_smtc_watcher()
+        with self._smtc_lock:
+            self.info = dict(self._smtc_info)
+            art = self._smtc_new_art
+            self._smtc_new_art = None
+            return art
 
     def poll(self):
         """Returns (info_dict, new_artwork_bytes_or_None)."""
-        try:
-            req = urllib.request.Request(
-                "http://127.0.0.1:10767/api/v2/playback/now-playing",
-                headers=self._headers(),
-            )
-            with urllib.request.urlopen(req, timeout=1.2) as r:
-                d = json.loads(r.read().decode("utf-8")).get("data") or {}
-            title = d.get("name") or ""
-            artist = d.get("artistName") or ""
-            album = d.get("albumName") or ""
-            self.info = {"title": title, "artist": artist, "album": album}
+        now = time.monotonic()
+        cider_next = getattr(self, "_cider_next_try", 0.0)
+        if now >= cider_next:
+            try:
+                req = urllib.request.Request(
+                    "http://127.0.0.1:10767/api/v2/playback/now-playing",
+                    headers=self._headers(),
+                )
+                with urllib.request.urlopen(req, timeout=0.6) as r:
+                    d = json.loads(r.read().decode("utf-8")).get("data") or {}
+                title = d.get("name") or ""
+                artist = d.get("artistName") or ""
+                album = d.get("albumName") or ""
+                self.info = {"title": title, "artist": artist, "album": album}
 
-            art_url = ((d.get("artwork") or {}).get("url") or "").replace("{w}", "200").replace("{h}", "200")
-            new_art = None
-            if art_url and art_url != self.last_art_url:
-                self.last_art_url = art_url
-                try:
-                    with urllib.request.urlopen(art_url, timeout=3.0) as ar:
-                        raw = ar.read()
-                    if HAS_PIL:
-                        im = Image.open(io.BytesIO(raw)).convert("RGB")
-                        im.thumbnail((200, 200))
-                        buf = io.BytesIO()
-                        im.save(buf, format="JPEG", quality=85)
-                        raw = buf.getvalue()
-                    self.art_bytes = raw
-                    new_art = raw
-                except Exception:
-                    pass
-            if not title:
-                new_art = self._poll_smtc() or new_art
-            return self.info, new_art
-        except Exception:
-            return self.info, self._poll_smtc()
+                art_url = ((d.get("artwork") or {}).get("url") or "").replace("{w}", "200").replace("{h}", "200")
+                new_art = None
+                if art_url and art_url != self.last_art_url:
+                    self.last_art_url = art_url
+                    try:
+                        with urllib.request.urlopen(art_url, timeout=3.0) as ar:
+                            raw = ar.read()
+                        if HAS_PIL:
+                            im = Image.open(io.BytesIO(raw)).convert("RGB")
+                            im.thumbnail((200, 200))
+                            buf = io.BytesIO()
+                            im.save(buf, format="JPEG", quality=85)
+                            raw = buf.getvalue()
+                        self.art_bytes = raw
+                        new_art = raw
+                    except Exception:
+                        pass
+                if not title:
+                    new_art = self._poll_smtc() or new_art
+                return self.info, new_art
+            except Exception:
+                # Back off 20s on Windows when Cider isn't running to avoid TCP refused stalls
+                self._cider_next_try = time.monotonic() + (20.0 if IS_WINDOWS else 2.0)
+        return self.info, self._poll_smtc()
 
     def control(self, action):
         """Send playback command ('previous', 'playpause', 'next') to Cider 4, fallback playerctl."""
