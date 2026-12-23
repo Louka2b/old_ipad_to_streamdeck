@@ -861,13 +861,13 @@ static float parseWidgetPercent(NSString *val) {
     CGFloat colW = floorf((area.size.width - pad * 2.0f - gap) / 2.0f);
     CGFloat colH = area.size.height - pad * 2.0f;
 
-    // Left Column: Applications & Micro
+    // Left Column: Applications
     UIView *leftBox = [[UIView alloc] initWithFrame:CGRectMake(pad, pad, colW, colH)];
     leftBox.backgroundColor = panelBg;
-    leftBox.opaque = YES;
-    leftBox.layer.cornerRadius = 18.0f;
-    leftBox.layer.borderWidth = 1.0f;
-    leftBox.layer.borderColor = [UIColor colorWithRed:0.18f green:0.21f blue:0.28f alpha:1.0f].CGColor;
+    leftBox.clipsToBounds = YES;
+    leftBox.layer.cornerRadius = 16.0f;
+    leftBox.layer.borderWidth = 1.5f;
+    leftBox.layer.borderColor = [UIColor colorWithRed:0.20f green:0.24f blue:0.32f alpha:1.0f].CGColor;
     [_mixerView addSubview:leftBox];
     [leftBox release];
 
@@ -889,10 +889,10 @@ static float parseWidgetPercent(NSString *val) {
     // Right Column: Discord Voice Participants
     UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(pad + colW + gap, pad, colW, colH)];
     rightBox.backgroundColor = panelBg;
-    rightBox.opaque = YES;
-    rightBox.layer.cornerRadius = 18.0f;
-    rightBox.layer.borderWidth = 1.0f;
-    rightBox.layer.borderColor = [UIColor colorWithRed:0.28f green:0.24f blue:0.52f alpha:1.0f].CGColor;
+    rightBox.clipsToBounds = YES;
+    rightBox.layer.cornerRadius = 16.0f;
+    rightBox.layer.borderWidth = 1.5f;
+    rightBox.layer.borderColor = [UIColor colorWithRed:0.30f green:0.26f blue:0.55f alpha:1.0f].CGColor;
     [_mixerView addSubview:rightBox];
     [rightBox release];
 
@@ -917,7 +917,7 @@ static float parseWidgetPercent(NSString *val) {
     for (UIView *v in [_appsScroll subviews]) [v removeFromSuperview];
     CGFloat w = _appsScroll.bounds.size.width;
     CGFloat y = 0;
-    CGFloat rowH = 74.0f;
+    CGFloat rowH = 76.0f;
     UIColor *cardBg = [UIColor colorWithRed:0.125f green:0.145f blue:0.192f alpha:1.0f];
 
     for (NSInteger i = 0; i < (NSInteger)[_mixerApps count]; i++) {
@@ -929,8 +929,10 @@ static float parseWidgetPercent(NSString *val) {
 
         UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
         card.backgroundColor = cardBg;
-        card.opaque = YES;
+        card.clipsToBounds = YES;
         card.layer.cornerRadius = 12.0f;
+        card.layer.borderWidth = 1.0f;
+        card.layer.borderColor = [UIColor colorWithRed:0.19f green:0.22f blue:0.29f alpha:1.0f].CGColor;
 
         CGFloat nameX = 12.0f;
         UIImage *appIcon = iconKey ? [_assetImages objectForKey:[@"appicon:" stringByAppendingString:iconKey]] : nil;
@@ -1040,8 +1042,10 @@ static float parseWidgetPercent(NSString *val) {
 
         UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
         card.backgroundColor = cardBg;
-        card.opaque = YES;
+        card.clipsToBounds = YES;
         card.layer.cornerRadius = 12.0f;
+        card.layer.borderWidth = 1.0f;
+        card.layer.borderColor = [UIColor colorWithRed:0.24f green:0.22f blue:0.38f alpha:1.0f].CGColor;
 
         // Clickable circular Discord PP (avatar) — tap to mute + set volume to 0 (with red slash!)
         UIButton *ppBtn = [UIButton buttonWithType:UIButtonTypeCustom];
