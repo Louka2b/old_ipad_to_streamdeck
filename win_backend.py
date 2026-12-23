@@ -845,3 +845,59 @@ def send_hotkey(keys):
         return True, "Touche: " + keys
     except Exception:
         return False, "Installe pyautogui pour les raccourcis clavier"
+
+
+# ---------------------------------------------------------------------------
+# 6. Windows Clipboard Read / Write (pure ctypes, zero PowerShell overhead)
+# ---------------------------------------------------------------------------
+def get_clipboard_text():
+    CF_UNICODETEXT = 13
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    if not user32.OpenClipboard(0):
+        return ""
+    try:
+        h = user32.GetClipboardData(CF_UNICODETEXT)
+        if not h:
+            return ""
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        ptr = kernel32.GlobalLock(h)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr) or ""
+        finally:
+            kernel32.GlobalUnlock(h)
+    except Exception:
+        return ""
+    finally:
+        user32.CloseClipboard()
+
+
+def set_clipboard_text(text):
+    CF_UNICODETEXT = 13
+    GMEM_MOVEABLE = 0x0002
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    if not user32.OpenClipboard(0):
+        return False
+    try:
+        user32.EmptyClipboard()
+        data = (text + "\x00").encode("utf-16-le")
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h:
+            return False
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        ptr = kernel32.GlobalLock(h)
+        if not ptr:
+            kernel32.GlobalFree(h)
+            return False
+        ctypes.memmove(ptr, data, len(data))
+        kernel32.GlobalUnlock(h)
+        user32.SetClipboardData(CF_UNICODETEXT, h)
+        return True
+    except Exception:
+        return False
+    finally:
+        user32.CloseClipboard()

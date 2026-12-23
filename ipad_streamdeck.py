@@ -303,6 +303,9 @@ _prev_cpu = None
 _prev_gpu_eng = None
 _prev_net = None
 _prev_disk = None
+_ping_str = "Ping -- ms"
+_clipboard_lock = threading.Lock()
+_clipboard_history = []  # newest first, up to 5 text entries
 DISCORD_VOICE = DiscordVoiceClient()
 SOUNDBOARD_MUTER = DiscordSoundboardMuter()
 CIDER_NP = CiderNowPlaying()
@@ -959,6 +962,89 @@ def _read_media():
     return "Pause"
 
 
+def _read_pc_clipboard_text():
+    if IS_WINDOWS:
+        return win_backend.get_clipboard_text()
+    try:
+        if shutil.which("wl-paste"):
+            out = subprocess.check_output(
+                ["wl-paste", "--no-newline", "--type", "text/plain"],
+                stderr=subprocess.DEVNULL, timeout=0.6
+            ).decode("utf-8", "replace")
+            return out
+        if shutil.which("xsel"):
+            return subprocess.check_output(["xsel", "-ob"], stderr=subprocess.DEVNULL, timeout=0.6).decode("utf-8", "replace")
+        if shutil.which("xclip"):
+            return subprocess.check_output(["xclip", "-o", "-selection", "clipboard"], stderr=subprocess.DEVNULL, timeout=0.6).decode("utf-8", "replace")
+    except Exception:
+        pass
+    return ""
+
+
+def _set_pc_clipboard_text(text):
+    if IS_WINDOWS:
+        return win_backend.set_clipboard_text(text)
+    try:
+        if shutil.which("wl-copy"):
+            p = subprocess.Popen(["wl-copy"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.communicate(text.encode("utf-8"), timeout=1.0)
+            return True
+        if shutil.which("xsel"):
+            p = subprocess.Popen(["xsel", "-ib"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.communicate(text.encode("utf-8"), timeout=1.0)
+            return True
+        if shutil.which("xclip"):
+            p = subprocess.Popen(["xclip", "-i", "-selection", "clipboard"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.communicate(text.encode("utf-8"), timeout=1.0)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _clipboard_and_ping_worker_loop():
+    global _ping_str
+    last_clip = ""
+    last_ping_ts = 0.0
+    while True:
+        try:
+            txt = _read_pc_clipboard_text()
+            if txt and txt.strip() and txt != last_clip:
+                last_clip = txt
+                clean = txt[:500]
+                with _clipboard_lock:
+                    if clean in _clipboard_history:
+                        _clipboard_history.remove(clean)
+                    _clipboard_history.insert(0, clean)
+                    del _clipboard_history[5:]
+        except Exception:
+            pass
+
+        now = time.monotonic()
+        if now - last_ping_ts >= 3.0:
+            last_ping_ts = now
+            try:
+                if IS_WINDOWS:
+                    out = subprocess.check_output(
+                        ["ping", "-n", "1", "-w", "1000", "1.1.1.1"],
+                        stderr=subprocess.DEVNULL, timeout=2.0, creationflags=0x08000000
+                    ).decode("utf-8", "replace")
+                else:
+                    out = subprocess.check_output(
+                        ["ping", "-c", "1", "-W", "1", "1.1.1.1"],
+                        stderr=subprocess.DEVNULL, timeout=2.0
+                    ).decode("utf-8", "replace")
+                m = re.search(r"(?:time|temps)\s*[=<]\s*([\d.]+)\s*ms", out, re.IGNORECASE)
+                if m:
+                    ms = int(round(float(m.group(1))))
+                    _ping_str = f"Ping {max(1, ms)} ms"
+                else:
+                    _ping_str = "Ping -- ms"
+            except Exception:
+                _ping_str = "Ping -- ms"
+        time.sleep(1.5)
+
+
 def _widget_worker_loop():
     while True:
         try:
@@ -967,6 +1053,7 @@ def _widget_worker_loop():
             cpu_spd = _read_cpu_speed()
             disk_pct, disk_rw, disk_free = _read_disk_detail()
             net_lbl, net_info, net_pct = _read_net_speed()
+            net_info = f"{net_info}\n{_ping_str}"
             ram_pct, ram_gb = _read_ram_detail()
             cpu_info = f"{cpu_t}\n{cpu_spd}" if cpu_spd else cpu_t
             gpu_info = f"{gpu_t}\n{gpu_p}\n{gpu_clk}" if gpu_clk else f"{gpu_t}\n{gpu_p}"
@@ -1528,6 +1615,7 @@ def _init_usb_bridge():
                 "soundboardMuted": SOUNDBOARD_MUTER.muted,
             },
             "nowPlaying": dict(_widget_cache.get("nowPlaying") or {"title": "", "artist": "", "album": ""}),
+            "clipboard": list(_clipboard_history),
             "toggleStates": dict(_toggle_states),
             "opendeckConnected": OPENDECK.is_connected(),
             "transport": "Wi-Fi" if (USB_BRIDGE and str(USB_BRIDGE.device_serial or "").startswith("WiFi:")) else "USB",
@@ -2025,6 +2113,16 @@ def _init_usb_bridge():
     def _on_term_in(data_bytes):
         _PC_TERM.write(data_bytes)
 
+    def _on_clipboard_select(idx):
+        with _clipboard_lock:
+            if 0 <= idx < len(_clipboard_history):
+                txt = _clipboard_history.pop(idx)
+                _clipboard_history.insert(0, txt)
+            else:
+                txt = None
+        if txt is not None:
+            _set_pc_clipboard_text(txt)
+
     USB_BRIDGE = USBDeckBridge({
         "get_config": load_config,
         "get_widgets_payload": _get_widgets_payload,
@@ -2046,6 +2144,7 @@ def _init_usb_bridge():
         "on_usb_need_wake": _on_usb_need_wake,
         "on_shutdown_confirm": _on_shutdown_confirm,
         "on_term_in": _on_term_in,
+        "on_clipboard_select": _on_clipboard_select,
     })
     USB_BRIDGE.start()
 
@@ -2131,6 +2230,7 @@ def main():
     except Exception:
         pass
     threading.Thread(target=_widget_worker_loop, daemon=True).start()
+    threading.Thread(target=_clipboard_and_ping_worker_loop, daemon=True).start()
     threading.Thread(target=_monitor_worker_loop, daemon=True).start()
     _init_usb_bridge()
     threading.Thread(target=_ipad_audio_streamer_loop, daemon=True).start()

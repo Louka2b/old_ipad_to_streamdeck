@@ -74,6 +74,7 @@ MSG_VOLUME_SET = 0x19
 MSG_MEDIA_CMD = 0x1A
 MSG_SHUTDOWN_CONFIRM = 0x1B
 MSG_TERM_IN = 0x1C
+MSG_CLIPBOARD_SELECT = 0x1D
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -411,6 +412,10 @@ class USBDeckBridge:
                 elif msg_type == MSG_TERM_IN and len(payload) > 0:
                     if "on_term_in" in self.cb:
                         self.cb["on_term_in"](payload)
+                elif msg_type == MSG_CLIPBOARD_SELECT and len(payload) >= 1:
+                    if "on_clipboard_select" in self.cb:
+                        self.cb["on_clipboard_select"](payload[0])
+                        self.push_widgets()
                 elif msg_type == MSG_PING:
                     pass
         except Exception:

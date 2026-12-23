@@ -58,6 +58,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_MEDIA_CMD        0x1A
 #define MSG_SHUTDOWN_CONFIRM 0x1B
 #define MSG_TERM_IN          0x1C
+#define MSG_CLIPBOARD_SELECT 0x1D
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -593,6 +594,11 @@ static float parseWidgetPercent(NSString *val) {
     NSMutableString *_termBuffer;
     NSMutableArray *_termHistory;
     NSInteger _termHistIdx;
+    UIView *_clipBackdrop;
+    UIView *_clipPanel;
+    UIView *_clipListView;
+    UILabel *_clipFeedbackLbl;
+    NSArray *_clipboardItems;
     UILabel *_bigClockLabel;
     UILabel *_bigDateLabel;
     UIImageView *_npArtView;
@@ -772,9 +778,9 @@ static float parseWidgetPercent(NSString *val) {
     [_topHeader addSubview:_statusLabel];
     [_statusLabel release];
 
-    // Clean borderless ">_" terminal icon tucked right next to the battery %
+    // Clean borderless ">_" terminal icon + Clipboard icon right next to the battery %
     UIButton *termBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    termBtn.frame = CGRectMake(w - 118, 7, 26, 22);
+    termBtn.frame = CGRectMake(w - 146, 7, 26, 22);
     termBtn.backgroundColor = rootBg;
     termBtn.opaque = YES;
     termBtn.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:14.0f] ?: [UIFont boldSystemFontOfSize:13.0f];
@@ -784,6 +790,47 @@ static float parseWidgetPercent(NSString *val) {
     termBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
     [termBtn addTarget:self action:@selector(onOpenTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
     [_topHeader addSubview:termBtn];
+
+    // Crisp CoreGraphics Clipboard icon right to the right of ">_"
+    UIImage *clipIcon = nil;
+    {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(NULL, 20, 20, 8, 80, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            CGContextTranslateCTM(ctx, 0, 20);
+            CGContextScaleCTM(ctx, 1.0f, -1.0f);
+            CGContextSetRGBStrokeColor(ctx, 0.56f, 0.78f, 0.98f, 1.0f);
+            CGContextSetRGBFillColor(ctx, 0.56f, 0.78f, 0.98f, 1.0f);
+            CGContextSetLineWidth(ctx, 1.6f);
+            CGContextStrokeRect(ctx, CGRectMake(3.5f, 4.5f, 13.0f, 13.5f));
+            CGContextFillRect(ctx, CGRectMake(7.0f, 2.0f, 6.0f, 3.2f));
+            CGContextSetLineWidth(ctx, 1.3f);
+            CGContextMoveToPoint(ctx, 6.5f, 9.0f);  CGContextAddLineToPoint(ctx, 13.5f, 9.0f);
+            CGContextMoveToPoint(ctx, 6.5f, 12.2f); CGContextAddLineToPoint(ctx, 13.5f, 12.2f);
+            CGContextMoveToPoint(ctx, 6.5f, 15.2f); CGContextAddLineToPoint(ctx, 11.2f, 15.2f);
+            CGContextStrokePath(ctx);
+            CGImageRef cg = CGBitmapContextCreateImage(ctx);
+            CGContextRelease(ctx);
+            if (cg) {
+                clipIcon = [UIImage imageWithCGImage:cg];
+                CGImageRelease(cg);
+            }
+        }
+    }
+    UIButton *clipBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    clipBtn.frame = CGRectMake(w - 116, 7, 24, 22);
+    clipBtn.backgroundColor = rootBg;
+    clipBtn.opaque = YES;
+    if (clipIcon) {
+        [clipBtn setImage:clipIcon forState:UIControlStateNormal];
+    } else {
+        [clipBtn setTitle:@"CP" forState:UIControlStateNormal];
+        clipBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+    }
+    clipBtn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin;
+    [clipBtn addTarget:self action:@selector(onToggleClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
+    [_topHeader addSubview:clipBtn];
 
     // Battery percentage + flat battery icon on top-right
     _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 90, 7, 38, 22)];
@@ -1592,6 +1639,169 @@ static void registerBundledFontsOnce(void) {
         _termInputBar.frame = CGRectMake(0, h - barH, w, barH);
         _termScroll.frame = CGRectMake(4, 50, w - 8, h - 50.0f - barH);
     } completion:nil];
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard Manager Popover (Last 5 PC Ctrl+C entries)
+// ---------------------------------------------------------------------------
+- (void)buildClipboardPanelIfNeeded {
+    if (_clipBackdrop) return;
+    CGRect b = self.view.bounds;
+    CGFloat w = b.size.width;
+
+    _clipBackdrop = [[UIView alloc] initWithFrame:b];
+    _clipBackdrop.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.45f];
+    _clipBackdrop.hidden = YES;
+    _clipBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    UIButton *dismissBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    dismissBtn.frame = b;
+    dismissBtn.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [dismissBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
+    [_clipBackdrop addSubview:dismissBtn];
+
+    CGFloat pw = 450.0f, ph = 398.0f;
+    _clipPanel = [[UIView alloc] initWithFrame:CGRectMake(w - pw - 14.0f, 40.0f, pw, ph)];
+    _clipPanel.backgroundColor = [UIColor colorWithRed:0.075f green:0.090f blue:0.125f alpha:1.0f];
+    _clipPanel.opaque = YES;
+    _clipPanel.layer.cornerRadius = 16.0f;
+    _clipPanel.layer.borderWidth = 1.5f;
+    _clipPanel.layer.borderColor = [UIColor colorWithRed:0.20f green:0.25f blue:0.35f alpha:1.0f].CGColor;
+    _clipPanel.clipsToBounds = YES;
+    [_clipBackdrop addSubview:_clipPanel];
+
+    UILabel *hdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 260, 24)];
+    hdr.backgroundColor = _clipPanel.backgroundColor;
+    hdr.opaque = YES;
+    hdr.font = [UIFont boldSystemFontOfSize:15.0f];
+    hdr.textColor = [UIColor whiteColor];
+    hdr.text = @"Presse-papiers (5 derniers Ctrl+C)";
+    [_clipPanel addSubview:hdr];
+    [hdr release];
+
+    _clipFeedbackLbl = [[UILabel alloc] initWithFrame:CGRectMake(pw - 140, 12, 68, 24)];
+    _clipFeedbackLbl.backgroundColor = _clipPanel.backgroundColor;
+    _clipFeedbackLbl.opaque = YES;
+    _clipFeedbackLbl.font = [UIFont boldSystemFontOfSize:12.0f];
+    _clipFeedbackLbl.textColor = [UIColor colorWithRed:0.29f green:0.87f blue:0.50f alpha:1.0f];
+    _clipFeedbackLbl.text = @"";
+    [_clipPanel addSubview:_clipFeedbackLbl];
+    [_clipFeedbackLbl release];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    closeBtn.frame = CGRectMake(pw - 68, 10, 56, 26);
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.26f alpha:1.0f];
+    closeBtn.layer.cornerRadius = 7.0f;
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
+    [closeBtn setTitle:@"Fermer" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
+    [_clipPanel addSubview:closeBtn];
+
+    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(12, 44, pw - 24, 1)];
+    sep.backgroundColor = [UIColor colorWithRed:0.16f green:0.20f blue:0.28f alpha:1.0f];
+    sep.opaque = YES;
+    [_clipPanel addSubview:sep];
+    [sep release];
+
+    _clipListView = [[UIView alloc] initWithFrame:CGRectMake(12, 52, pw - 24, ph - 62)];
+    _clipListView.backgroundColor = _clipPanel.backgroundColor;
+    _clipListView.opaque = YES;
+    [_clipPanel addSubview:_clipListView];
+    [_clipListView release];
+
+    [_clipPanel release];
+    [self.view addSubview:_clipBackdrop];
+    [_clipBackdrop release];
+}
+
+- (void)rebuildClipboardListUI {
+    if (!_clipListView) return;
+    for (UIView *sv in [[_clipListView subviews] copy]) {
+        [sv removeFromSuperview];
+        [sv release];
+    }
+    CGFloat lw = _clipListView.bounds.size.width;
+    NSInteger n = (NSInteger)[_clipboardItems count];
+    if (n == 0) {
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(10, 120, lw - 20, 44)];
+        empty.backgroundColor = _clipListView.backgroundColor;
+        empty.opaque = YES;
+        empty.numberOfLines = 2;
+        empty.font = [UIFont systemFontOfSize:13.0f];
+        empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
+        empty.text = @"Aucun Ctrl+C enregistre.\nCopie du texte sur ton PC pour le voir ici.";
+        [_clipListView addSubview:empty];
+        [empty release];
+        return;
+    }
+    UIColor *cardBg = [UIColor colorWithRed:0.115f green:0.135f blue:0.185f alpha:1.0f];
+    UIColor *activeBg = [UIColor colorWithRed:0.12f green:0.19f blue:0.30f alpha:1.0f];
+    for (NSInteger i = 0; i < n && i < 5; i++) {
+        NSString *raw = [_clipboardItems objectAtIndex:i];
+        NSString *preview = [[raw stringByReplacingOccurrencesOfString:@"\r" withString:@" "]
+                             stringByReplacingOccurrencesOfString:@"\n" withString:@"  "];
+        UIButton *card = [UIButton buttonWithType:UIButtonTypeCustom];
+        card.frame = CGRectMake(0, i * 67.0f, lw, 60.0f);
+        card.tag = i;
+        card.backgroundColor = (i == 0) ? activeBg : cardBg;
+        card.layer.cornerRadius = 10.0f;
+        card.layer.borderWidth = 1.0f;
+        card.layer.borderColor = (i == 0)
+            ? [UIColor colorWithRed:0.35f green:0.62f blue:0.98f alpha:1.0f].CGColor
+            : [UIColor colorWithRed:0.19f green:0.23f blue:0.31f alpha:1.0f].CGColor;
+        card.clipsToBounds = YES;
+        [card addTarget:self action:@selector(onTapClipboardItem:) forControlEvents:UIControlEventTouchUpInside];
+
+        UILabel *num = [[UILabel alloc] initWithFrame:CGRectMake(10, 18, 26, 24)];
+        num.backgroundColor = (i == 0)
+            ? [UIColor colorWithRed:0.22f green:0.52f blue:0.96f alpha:1.0f]
+            : [UIColor colorWithRed:0.19f green:0.22f blue:0.30f alpha:1.0f];
+        num.layer.cornerRadius = 6.0f;
+        num.clipsToBounds = YES;
+        num.font = [UIFont boldSystemFontOfSize:11.0f];
+        num.textColor = [UIColor whiteColor];
+        num.text = [NSString stringWithFormat:@" #%d", (int)(i + 1)];
+        num.userInteractionEnabled = NO;
+        [card addSubview:num];
+        [num release];
+
+        UILabel *txt = [[UILabel alloc] initWithFrame:CGRectMake(44, 6, lw - 54, 48)];
+        txt.backgroundColor = card.backgroundColor;
+        txt.opaque = YES;
+        txt.numberOfLines = 2;
+        txt.lineBreakMode = UILineBreakModeTailTruncation;
+        txt.font = [UIFont systemFontOfSize:13.0f];
+        txt.textColor = [UIColor colorWithRed:0.92f green:0.94f blue:0.98f alpha:1.0f];
+        txt.text = preview;
+        txt.userInteractionEnabled = NO;
+        [card addSubview:txt];
+        [txt release];
+
+        [_clipListView addSubview:card];
+    }
+}
+
+- (void)onToggleClipboardPanel {
+    [self buildClipboardPanelIfNeeded];
+    if (!_clipBackdrop.hidden) {
+        _clipBackdrop.hidden = YES;
+        return;
+    }
+    _clipFeedbackLbl.text = @"";
+    [self rebuildClipboardListUI];
+    _clipBackdrop.hidden = NO;
+    [self.view bringSubviewToFront:_clipBackdrop];
+}
+
+- (void)onCloseClipboardPanel {
+    _clipBackdrop.hidden = YES;
+}
+
+- (void)onTapClipboardItem:(UIButton *)sender {
+    uint8_t idx = (uint8_t)sender.tag;
+    [self sendFrameType:MSG_CLIPBOARD_SELECT payload:&idx length:1];
+    _clipFeedbackLbl.text = @"Copie !";
 }
 
 // ---------------------------------------------------------------------------
@@ -2758,6 +2968,14 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     if ([w isKindOfClass:[NSDictionary class]]) {
         [_widgets release];
         _widgets = [w retain];
+    }
+    NSArray *clip = [parsed objectForKey:@"clipboard"];
+    if ([clip isKindOfClass:[NSArray class]] && ![clip isEqualToArray:_clipboardItems]) {
+        [_clipboardItems release];
+        _clipboardItems = [clip retain];
+        if (_clipBackdrop && !_clipBackdrop.hidden) {
+            [self rebuildClipboardListUI];
+        }
     }
     NSArray *sinks = [parsed objectForKey:@"audioSinks"];
     if ([sinks isKindOfClass:[NSArray class]] && ![sinks isEqualToArray:_audioSinks]) {
