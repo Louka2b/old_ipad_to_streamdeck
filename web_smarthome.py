@@ -493,9 +493,14 @@ function renderAutoList(key, elemId) {
     return;
   }
   const activeDevs = (STATE.devices || []).filter(d => d.enabled !== false);
+  let repaired = false;
   acts.forEach((act, idx) => {
     const row = document.createElement('div');
     row.className = 'auto-item';
+    if (activeDevs.length && !activeDevs.some(d => d.id === act.device_id)) {
+      act.device_id = activeDevs[0].id;
+      repaired = true;
+    }
     const devOpts = activeDevs.map(d =>
       `<option value="${d.id}" ${d.id===act.device_id?'selected':''}>${d.name} (${d.brand})</option>`
     ).join('');
@@ -529,11 +534,13 @@ function renderAutoList(key, elemId) {
       <button class="btn btn-ghost btn-sm" onclick="delAct('${key}',${idx})">✕</button>`;
     box.appendChild(row);
   });
+  if (repaired) saveAutomations();
 }
 
 function addAction(key) {
-  if (!STATE.devices.length) { toast('Sync at least one device first!'); return; }
-  const first = STATE.devices[0];
+  const activeDevs = (STATE.devices || []).filter(d => d.enabled !== false);
+  if (!activeDevs.length) { toast('Enable or sync at least one device first!'); return; }
+  const first = activeDevs[0];
   STATE.automations[key].actions.push({ device_id: first.id, action: key === 'on_boot' ? 'on' : 'off', value: '#4FC3F7' });
   renderAutomations();
   saveAutomations();
@@ -572,9 +579,12 @@ async function saveAutomations() {
 }
 
 async function testAuto(key) {
+  await saveAutomations();
   toast('Running ' + key + '...');
   const r = await api('/api/smarthome/run', { trigger: key });
-  toast(r.ok ? 'Automation executed!' : ('Partial/Error: ' + r.message));
+  const okCnt = (r.results || []).filter(x => x.ok).length;
+  const tot = (r.results || []).length;
+  toast(r.ok ? (`Done! (${okCnt}/${tot} actions)`) : ('Error: ' + (r.message || 'failed')));
 }
 
 function openQR() {
