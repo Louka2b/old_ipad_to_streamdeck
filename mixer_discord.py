@@ -596,6 +596,39 @@ class CiderNowPlaying:
         tok = self._get_token()
         return {"apptoken": tok} if tok else {}
 
+    _SMTC_PS = r"""
+$ErrorActionPreference='Stop'
+try {
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($op,$type){ $t=$asTask.MakeGenericMethod($type); $n=$t.Invoke($null,@($op)); $n.Wait(-1) | Out-Null; $n.Result }
+[void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime]
+$mgr = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+$s = $mgr.GetCurrentSession()
+if ($s) {
+  $p = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+  @{title=$p.Title; artist=$p.Artist; album=$p.AlbumTitle} | ConvertTo-Json -Compress
+}
+} catch {}
+"""
+    _smtc_ts = 0.0
+
+    def _poll_smtc(self):
+        """Windows : musique en cours de n'importe quel lecteur (Spotify, navigateur, Cider...) via les controles multimedia."""
+        if not IS_WINDOWS or time.time() - self._smtc_ts < 3.5:
+            return
+        self._smtc_ts = time.time()
+        try:
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", self._SMTC_PS],
+                stderr=subprocess.DEVNULL, timeout=6.0, creationflags=0x08000000,
+            ).decode("utf-8", "replace").strip()
+            if out:
+                d = json.loads(out.splitlines()[-1])
+                self.info = {"title": d.get("title") or "", "artist": d.get("artist") or "", "album": d.get("album") or ""}
+        except Exception:
+            pass
+
     def poll(self):
         """Returns (info_dict, new_artwork_bytes_or_None)."""
         try:
@@ -627,8 +660,11 @@ class CiderNowPlaying:
                     new_art = raw
                 except Exception:
                     pass
+            if not title:
+                self._poll_smtc()
             return self.info, new_art
         except Exception:
+            self._poll_smtc()
             return self.info, None
 
     def control(self, action):
