@@ -430,6 +430,11 @@ class OpenDeckBridge:
                     if msg.get("action") == "com.ipad.streamdeck.reboot_windows":
                         st = (msg.get("payload") or {}).get("settings") or {}
                         self._apply_boot_os_icon(msg.get("context"), st)
+                elif ev == "sendToPlugin":
+                    p = msg.get("payload") or {}
+                    if p.get("type") == "updateOsIcon":
+                        ctx = p.get("actionContext") or msg.get("context")
+                        self._apply_boot_os_icon(ctx, p.get("settings") or {})
                 elif ev == "keyDown":
                     act = msg.get("action", "")
                     settings = (msg.get("payload") or {}).get("settings") or {}
