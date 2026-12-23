@@ -573,6 +573,18 @@ class CiderNowPlaying:
         self.info = {"title": "", "artist": "", "album": ""}
 
     def _get_token(self):
+        """Token Cider : variable CIDER_TOKEN, fichier ~/.config/ipad-streamdeck/cider_token, ou reglages du plugin OpenDeck Cider."""
+        env = os.environ.get("CIDER_TOKEN", "").strip()
+        if env:
+            return env
+        own = os.path.join(os.path.expanduser("~"), ".config", "ipad-streamdeck", "cider_token")
+        try:
+            if os.path.isfile(own):
+                t = open(own, "r", encoding="utf-8").read().strip()
+                if t:
+                    return t
+        except Exception:
+            pass
         if not os.path.isfile(CIDER_SETTINGS_PATH):
             return ""
         try:
@@ -580,15 +592,16 @@ class CiderNowPlaying:
         except Exception:
             return ""
 
+    def _headers(self):
+        tok = self._get_token()
+        return {"apptoken": tok} if tok else {}
+
     def poll(self):
         """Returns (info_dict, new_artwork_bytes_or_None)."""
-        tok = self._get_token()
-        if not tok:
-            return self.info, None
         try:
             req = urllib.request.Request(
                 "http://127.0.0.1:10767/api/v2/playback/now-playing",
-                headers={"apptoken": tok},
+                headers=self._headers(),
             )
             with urllib.request.urlopen(req, timeout=1.2) as r:
                 d = json.loads(r.read().decode("utf-8")).get("data") or {}
@@ -623,18 +636,29 @@ class CiderNowPlaying:
         if action not in ("previous", "playpause", "next"):
             return False
         cider_ep = "toggle" if action == "playpause" else action
-        tok = self._get_token()
-        if tok:
+        if True:
             try:
+                hdrs = dict(self._headers())
+                hdrs["Content-Type"] = "application/json"
                 req = urllib.request.Request(
                     f"http://127.0.0.1:10767/api/v2/playback/{cider_ep}",
                     data=b"{}",
-                    headers={"apptoken": tok, "Content-Type": "application/json"},
+                    headers=hdrs,
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=1.5) as r:
                     if 200 <= r.status < 300:
                         return True
+            except Exception:
+                pass
+        # Windows : touches multimedia globales
+        if IS_WINDOWS:
+            try:
+                import ctypes
+                vk = {"previous": 0xB1, "playpause": 0xB3, "next": 0xB0}[action]
+                ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+                ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+                return True
             except Exception:
                 pass
         # Fallback to MPRIS via playerctl
