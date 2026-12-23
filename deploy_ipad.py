@@ -81,8 +81,42 @@ else:
     default_ip = ""
     if os.path.isfile(wifi_ip_file):
         default_ip = open(wifi_ip_file, "r", encoding="utf-8").read().strip()
-    prompt = f"  -> Aucun iPad USB detecte. IP Wi-Fi de l'iPad [{default_ip or 'ex: 192.168.1.77'}]: "
-    host = input(prompt).strip() or default_ip
+    print("  -> Aucun iPad USB detecte. Recherche d'iPad compatibles sur le Wi-Fi (SSH port 22)...")
+    found = []
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        s0 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s0.connect(("8.8.8.8", 80)); me = s0.getsockname()[0]; s0.close()
+        base = ".".join(me.split(".")[:3])
+        def probe(i):
+            ip = f"{base}.{i}"
+            if ip == me:
+                return None
+            try:
+                c = socket.create_connection((ip, 22), timeout=0.6)
+                c.settimeout(1.0)
+                banner = c.recv(100).decode(errors="ignore").strip()
+                c.close()
+                return (ip, banner)
+            except Exception:
+                return None
+        with ThreadPoolExecutor(64) as ex:
+            found = [r for r in ex.map(probe, range(1, 255)) if r]
+    except Exception:
+        pass
+    # iPad 1 jailbreake = vieux OpenSSH (banner OpenSSH_4/5)
+    likely = [f for f in found if "OpenSSH_4" in f[1] or "OpenSSH_5" in f[1]] or found
+    if likely:
+        print("  -> Appareils SSH trouves (iPad probables) :")
+        for n, (ip, b) in enumerate(likely, 1):
+            print(f"     [{n}] {ip}  {b}")
+        ch = input("  Numero a utiliser, ou tape une IP a la main : ").strip()
+        if ch.isdigit() and 1 <= int(ch) <= len(likely):
+            host = likely[int(ch) - 1][0]
+        else:
+            host = ch or default_ip
+    else:
+        host = input(f"  -> Aucun iPad trouve. IP Wi-Fi de l'iPad [{default_ip or 'ex: 192.168.1.77'}]: ").strip() or default_ip
     if not host:
         print("[ERREUR] Adresse IP requise.")
         sys.exit(1)
