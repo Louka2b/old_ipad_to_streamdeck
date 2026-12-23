@@ -35,8 +35,7 @@
 #define MSG_OD_IMG_REF       0x0A
 #define MSG_CIDER_QUEUE      0x0B
 #define MSG_OPEN_OVERLAY     0x0C
-#define MSG_BOOT_ENTRIES     0x0D
-#define OD_IMG_CACHE_MAX     64
+#define OD_IMG_CACHE_MAX     128
 
 static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
     uint64_t h = 0xCBF29CE484222325ULL;
@@ -63,7 +62,6 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_TERM_IN          0x1C
 #define MSG_CLIPBOARD_SELECT 0x1D
 #define MSG_CIDER_JUMP       0x1E
-#define MSG_BOOT_SELECT      0x1F
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -107,7 +105,7 @@ static UIImage *makeRoundedKeyImage(UIImage *src, CGFloat size, CGFloat radius) 
     CGContextClosePath(ctx);
     CGContextClip(ctx);
 
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
     CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cgImg);
 
     CGImageRef outCG = CGBitmapContextCreateImage(ctx);
@@ -610,14 +608,6 @@ static float parseWidgetPercent(NSString *val) {
     UILabel *_queueTitleLbl;
     NSArray *_ciderQueueItems;
     NSMutableDictionary *_queueArtViews;
-    UIView *_bootBackdrop;
-    UIView *_bootPanel;
-    UIScrollView *_bootScroll;
-    UIButton *_bootConfirmBtn;
-    UILabel *_bootTitleLbl;
-    NSArray *_bootEntries;
-    NSString *_selectedBootId;
-    NSString *_selectedBootLabel;
     UILabel *_bigClockLabel;
     UILabel *_bigDateLabel;
     UIImageView *_npArtView;
@@ -714,12 +704,19 @@ static float parseWidgetPercent(NSString *val) {
     [_nowPlaying release];
     [_npArtwork release];
     [_odImages release];
+    [_odImgCache release];
+    [_odImgCacheOrder release];
     [_assetImages release];
     [_odButtons release];
     [_widgetLabels release];
     [_widgetSubLabels release];
     [_widgetGraphs release];
     [_pillButtons release];
+    [_clipboardItems release];
+    [_ciderQueueItems release];
+    [_queueArtViews release];
+    [_termBuffer release];
+    [_termHistory release];
     [super dealloc];
 }
 
@@ -790,7 +787,7 @@ static float parseWidgetPercent(NSString *val) {
     _statusLabel = [[UILabel alloc] initWithFrame:CGRectMake(158, 7, 160, 22)];
     _statusLabel.backgroundColor = rootBg;
     _statusLabel.opaque = YES;
-    _statusLabel.textAlignment = UITextAlignmentLeft;
+    _statusLabel.textAlignment = NSTextAlignmentLeft;
     _statusLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     _statusLabel.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
     _statusLabel.text = @"Attente USB...";
@@ -801,7 +798,7 @@ static float parseWidgetPercent(NSString *val) {
     _battLabel = [[UILabel alloc] initWithFrame:CGRectMake(w - 90, 7, 38, 22)];
     _battLabel.backgroundColor = rootBg;
     _battLabel.opaque = YES;
-    _battLabel.textAlignment = UITextAlignmentRight;
+    _battLabel.textAlignment = NSTextAlignmentRight;
     _battLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     _battLabel.adjustsFontSizeToFitWidth = YES;
     _battLabel.textColor = [UIColor colorWithRed:0.78f green:0.82f blue:0.88f alpha:1.0f];
@@ -947,7 +944,7 @@ static float parseWidgetPercent(NSString *val) {
     _barVolLabel = [[UILabel alloc] initWithFrame:CGRectMake(volBoxW - 52, 5, 44, 28)];
     _barVolLabel.backgroundColor = volBox.backgroundColor;
     _barVolLabel.opaque = YES;
-    _barVolLabel.textAlignment = UITextAlignmentRight;
+    _barVolLabel.textAlignment = NSTextAlignmentRight;
     _barVolLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     _barVolLabel.textColor = [UIColor colorWithRed:0.95f green:0.65f blue:0.25f alpha:1.0f];
     _barVolLabel.text = @"70%";
@@ -1006,7 +1003,7 @@ static float parseWidgetPercent(NSString *val) {
     _bigClockLabel.backgroundColor = [UIColor blackColor];
     _bigClockLabel.opaque = YES;
     _bigClockLabel.userInteractionEnabled = NO;
-    _bigClockLabel.textAlignment = UITextAlignmentCenter;
+    _bigClockLabel.textAlignment = NSTextAlignmentCenter;
     _bigClockLabel.font = [UIFont boldSystemFontOfSize:118.0f];
     _bigClockLabel.textColor = [UIColor whiteColor];
     _bigClockLabel.text = @"00:00";
@@ -1017,7 +1014,7 @@ static float parseWidgetPercent(NSString *val) {
     _bigDateLabel.backgroundColor = [UIColor blackColor];
     _bigDateLabel.opaque = YES;
     _bigDateLabel.userInteractionEnabled = NO;
-    _bigDateLabel.textAlignment = UITextAlignmentCenter;
+    _bigDateLabel.textAlignment = NSTextAlignmentCenter;
     _bigDateLabel.font = [UIFont systemFontOfSize:22.0f];
     _bigDateLabel.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.68f alpha:1.0f];
     _bigDateLabel.text = @"";
@@ -1091,7 +1088,7 @@ static float parseWidgetPercent(NSString *val) {
     hintLbl.backgroundColor = [UIColor blackColor];
     hintLbl.opaque = YES;
     hintLbl.userInteractionEnabled = NO;
-    hintLbl.textAlignment = UITextAlignmentCenter;
+    hintLbl.textAlignment = NSTextAlignmentCenter;
     hintLbl.font = [UIFont systemFontOfSize:12.0f];
     hintLbl.textColor = [UIColor colorWithRed:0.32f green:0.35f blue:0.42f alpha:1.0f];
     hintLbl.text = @"Touche l'ecran pour revenir au StreamDeck";
@@ -1172,7 +1169,7 @@ static float parseWidgetPercent(NSString *val) {
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(20, 22, cw - 40, 34)];
     title.backgroundColor = card.backgroundColor;
     title.opaque = YES;
-    title.textAlignment = UITextAlignmentCenter;
+    title.textAlignment = NSTextAlignmentCenter;
     title.font = [UIFont boldSystemFontOfSize:24.0f];
     title.textColor = [UIColor whiteColor];
     title.text = @"Alimentation du PC";
@@ -1182,7 +1179,7 @@ static float parseWidgetPercent(NSString *val) {
     UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20, 60, cw - 40, 26)];
     sub.backgroundColor = card.backgroundColor;
     sub.opaque = YES;
-    sub.textAlignment = UITextAlignmentCenter;
+    sub.textAlignment = NSTextAlignmentCenter;
     sub.font = [UIFont systemFontOfSize:15.0f];
     sub.textColor = [UIColor colorWithRed:0.65f green:0.70f blue:0.78f alpha:1.0f];
     sub.text = @"Redemarrer ou eteindre l'ordinateur maintenant ?";
@@ -1658,7 +1655,7 @@ static void registerBundledFontsOnce(void) {
     _clipFeedbackLbl = [[UILabel alloc] initWithFrame:CGRectMake(pw - 266, ph - 39, 86, 24)];
     _clipFeedbackLbl.backgroundColor = _clipPanel.backgroundColor;
     _clipFeedbackLbl.opaque = YES;
-    _clipFeedbackLbl.textAlignment = UITextAlignmentRight;
+    _clipFeedbackLbl.textAlignment = NSTextAlignmentRight;
     _clipFeedbackLbl.font = [UIFont boldSystemFontOfSize:13.0f];
     _clipFeedbackLbl.textColor = [UIColor colorWithRed:0.29f green:0.87f blue:0.50f alpha:1.0f];
     _clipFeedbackLbl.text = @"";
@@ -1703,7 +1700,7 @@ static void registerBundledFontsOnce(void) {
         empty.backgroundColor = _clipListView.backgroundColor;
         empty.opaque = YES;
         empty.numberOfLines = 2;
-        empty.textAlignment = UITextAlignmentCenter;
+        empty.textAlignment = NSTextAlignmentCenter;
         empty.font = [UIFont systemFontOfSize:15.0f];
         empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
         empty.text = @"Aucun Ctrl+C enregistre.\nCopie du texte sur ton PC pour le retrouver ici.";
@@ -1765,7 +1762,7 @@ static void registerBundledFontsOnce(void) {
         txt.backgroundColor = row.backgroundColor;
         txt.opaque = YES;
         txt.numberOfLines = 2;
-        txt.lineBreakMode = UILineBreakModeTailTruncation;
+        txt.lineBreakMode = NSLineBreakByTruncatingTail;
         txt.font = (isUrl || isCode)
             ? ([UIFont fontWithName:@"Courier" size:13.0f] ?: [UIFont systemFontOfSize:13.0f])
             : [UIFont systemFontOfSize:14.0f];
@@ -1937,7 +1934,7 @@ static void registerBundledFontsOnce(void) {
         empty.backgroundColor = _queueScroll.backgroundColor;
         empty.opaque = YES;
         empty.numberOfLines = 2;
-        empty.textAlignment = UITextAlignmentCenter;
+        empty.textAlignment = NSTextAlignmentCenter;
         empty.font = [UIFont systemFontOfSize:14.0f];
         empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
         empty.text = online ? @"Aucune musique dans la file d'attente." : @"Lance Cider sur ton PC pour voir la file d'attente.";
@@ -2020,7 +2017,7 @@ static void registerBundledFontsOnce(void) {
             UILabel *dLbl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 60, 18, 48, 22)];
             dLbl.backgroundColor = row.backgroundColor;
             dLbl.opaque = YES;
-            dLbl.textAlignment = UITextAlignmentRight;
+            dLbl.textAlignment = NSTextAlignmentRight;
             dLbl.font = [UIFont systemFontOfSize:12.0f];
             dLbl.textColor = [UIColor colorWithRed:0.58f green:0.64f blue:0.74f alpha:1.0f];
             dLbl.text = isCur ? @"PLAY" : dur;
@@ -2056,242 +2053,6 @@ static void registerBundledFontsOnce(void) {
 - (void)onTapCiderQueueTrack:(UIButton *)sender {
     uint32_t v = htonl((uint32_t)sender.tag);
     [self sendFrameType:MSG_CIDER_JUMP payload:&v length:4];
-}
-
-// ---------------------------------------------------------------------------
-// Dynamic UEFI / OS Boot Picker Modal (Bottom-docked 60 FPS)
-// ---------------------------------------------------------------------------
-- (void)buildBootPickerIfNeeded {
-    if (_bootBackdrop) return;
-    CGRect b = self.view.bounds;
-    CGFloat w = b.size.width;
-    CGFloat h = b.size.height;
-
-    _bootBackdrop = [[UIView alloc] initWithFrame:b];
-    _bootBackdrop.backgroundColor = [UIColor colorWithWhite:0.0f alpha:0.65f];
-    _bootBackdrop.hidden = YES;
-    _bootBackdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-
-    UIButton *dismissBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    dismissBtn.frame = b;
-    dismissBtn.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [dismissBtn addTarget:self action:@selector(onCloseBootPicker) forControlEvents:UIControlEventTouchUpInside];
-    [_bootBackdrop addSubview:dismissBtn];
-
-    CGFloat pw = 640.0f, ph = 400.0f;
-    _bootPanel = [[UIView alloc] initWithFrame:CGRectMake(floorf((w - pw) / 2.0f), h - ph - 14.0f, pw, ph)];
-    _bootPanel.backgroundColor = [UIColor colorWithRed:0.067f green:0.080f blue:0.112f alpha:1.0f];
-    _bootPanel.opaque = YES;
-    _bootPanel.layer.borderWidth = 1.5f;
-    _bootPanel.layer.borderColor = [UIColor colorWithRed:0.0f green:0.47f blue:0.83f alpha:0.90f].CGColor;
-    [_bootBackdrop addSubview:_bootPanel];
-
-    _bootScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 12, pw - 28, ph - 74)];
-    _bootScroll.backgroundColor = _bootPanel.backgroundColor;
-    _bootScroll.opaque = YES;
-    [_bootPanel addSubview:_bootScroll];
-    [_bootScroll release];
-
-    UIView *sep = [[UIView alloc] initWithFrame:CGRectMake(14, ph - 58, pw - 28, 1)];
-    sep.backgroundColor = [UIColor colorWithRed:0.15f green:0.19f blue:0.27f alpha:1.0f];
-    sep.opaque = YES;
-    [_bootPanel addSubview:sep];
-    [sep release];
-
-    _bootTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, ph - 44, 290, 28)];
-    _bootTitleLbl.backgroundColor = _bootPanel.backgroundColor;
-    _bootTitleLbl.opaque = YES;
-    _bootTitleLbl.font = [UIFont boldSystemFontOfSize:15.0f];
-    _bootTitleLbl.textColor = [UIColor whiteColor];
-    _bootTitleLbl.text = @"Redemarrer sur un OS (UEFI)";
-    [_bootPanel addSubview:_bootTitleLbl];
-    [_bootTitleLbl release];
-
-    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    cancelBtn.frame = CGRectMake(pw - 310, ph - 48, 86, 36);
-    cancelBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.19f blue:0.26f alpha:1.0f];
-    cancelBtn.layer.cornerRadius = 8.0f;
-    cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [cancelBtn setTitle:@"Annuler" forState:UIControlStateNormal];
-    [cancelBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [cancelBtn addTarget:self action:@selector(onCloseBootPicker) forControlEvents:UIControlEventTouchUpInside];
-    [_bootPanel addSubview:cancelBtn];
-
-    _bootConfirmBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    _bootConfirmBtn.frame = CGRectMake(pw - 216, ph - 48, 202, 36);
-    _bootConfirmBtn.backgroundColor = [UIColor colorWithRed:0.0f green:0.47f blue:0.83f alpha:1.0f];
-    _bootConfirmBtn.layer.cornerRadius = 8.0f;
-    _bootConfirmBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-    [_bootConfirmBtn setTitle:@"Choisis un OS..." forState:UIControlStateNormal];
-    [_bootConfirmBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [_bootConfirmBtn addTarget:self action:@selector(onConfirmBootSelected) forControlEvents:UIControlEventTouchUpInside];
-    [_bootPanel addSubview:_bootConfirmBtn];
-
-    [_bootPanel release];
-    [self.view addSubview:_bootBackdrop];
-    [_bootBackdrop release];
-}
-
-- (void)rebuildBootListUI {
-    if (!_bootScroll) return;
-    for (UIView *sv in [[_bootScroll subviews] copy]) {
-        [sv removeFromSuperview];
-        [sv release];
-    }
-    CGFloat lw = _bootScroll.bounds.size.width;
-    NSInteger n = (NSInteger)[_bootEntries count];
-    if (n == 0) {
-        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(10, 120, lw - 20, 44)];
-        empty.backgroundColor = _bootScroll.backgroundColor;
-        empty.opaque = YES;
-        empty.textAlignment = UITextAlignmentCenter;
-        empty.font = [UIFont systemFontOfSize:14.0f];
-        empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
-        empty.text = @"Aucune entree UEFI detectee sur ce PC.";
-        [_bootScroll addSubview:empty];
-        [empty release];
-        _bootScroll.contentSize = CGSizeMake(lw, _bootScroll.bounds.size.height);
-        return;
-    }
-
-    UIColor *rowBg = [UIColor colorWithRed:0.095f green:0.112f blue:0.155f alpha:1.0f];
-    UIColor *altBg = [UIColor colorWithRed:0.080f green:0.094f blue:0.132f alpha:1.0f];
-    UIColor *selBg = [UIColor colorWithRed:0.06f green:0.22f blue:0.38f alpha:1.0f];
-    UIColor *sepBg = [UIColor colorWithRed:0.14f green:0.17f blue:0.24f alpha:1.0f];
-    CGFloat rowH = 60.0f;
-
-    for (NSInteger i = 0; i < n; i++) {
-        NSDictionary *it = [_bootEntries objectAtIndex:i];
-        NSString *bid = [it objectForKey:@"id"] ?: @"";
-        NSString *lbl = [it objectForKey:@"label"] ?: bid;
-        BOOL isCur = [[it objectForKey:@"current"] boolValue];
-        BOOL isSel = (_selectedBootId && [bid isEqualToString:_selectedBootId]);
-
-        UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
-        row.frame = CGRectMake(0, i * rowH, lw, rowH);
-        row.tag = i;
-        row.backgroundColor = isSel ? selBg : ((i % 2 == 0) ? rowBg : altBg);
-        row.opaque = YES;
-        [row addTarget:self action:@selector(onTapBootRow:) forControlEvents:UIControlEventTouchUpInside];
-
-        if (isSel) {
-            UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 4, rowH)];
-            bar.backgroundColor = [UIColor colorWithRed:0.20f green:0.66f blue:1.0f alpha:1.0f];
-            bar.opaque = YES;
-            bar.userInteractionEnabled = NO;
-            [row addSubview:bar];
-            [bar release];
-        }
-
-        UILabel *idLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 18, 66, 24)];
-        idLbl.backgroundColor = isSel
-            ? [UIColor colorWithRed:0.0f green:0.47f blue:0.83f alpha:1.0f]
-            : [UIColor colorWithRed:0.16f green:0.19f blue:0.27f alpha:1.0f];
-        idLbl.opaque = YES;
-        idLbl.textAlignment = UITextAlignmentCenter;
-        idLbl.font = [UIFont fontWithName:@"Courier-Bold" size:12.0f] ?: [UIFont boldSystemFontOfSize:12.0f];
-        idLbl.textColor = [UIColor whiteColor];
-        idLbl.text = [bid length] <= 6 ? bid : @"UEFI";
-        idLbl.userInteractionEnabled = NO;
-        [row addSubview:idLbl];
-        [idLbl release];
-
-        UILabel *nameLbl = [[UILabel alloc] initWithFrame:CGRectMake(92, 16, lw - 190, 28)];
-        nameLbl.backgroundColor = row.backgroundColor;
-        nameLbl.opaque = YES;
-        nameLbl.font = [UIFont boldSystemFontOfSize:16.0f];
-        nameLbl.textColor = [UIColor whiteColor];
-        nameLbl.text = lbl;
-        nameLbl.userInteractionEnabled = NO;
-        [row addSubview:nameLbl];
-        [nameLbl release];
-
-        if (isCur) {
-            UILabel *curLbl = [[UILabel alloc] initWithFrame:CGRectMake(lw - 88, 18, 76, 24)];
-            curLbl.backgroundColor = row.backgroundColor;
-            curLbl.opaque = YES;
-            curLbl.textAlignment = UITextAlignmentRight;
-            curLbl.font = [UIFont boldSystemFontOfSize:11.0f];
-            curLbl.textColor = [UIColor colorWithRed:0.29f green:0.87f blue:0.50f alpha:1.0f];
-            curLbl.text = @"ACTUEL";
-            curLbl.userInteractionEnabled = NO;
-            [row addSubview:curLbl];
-            [curLbl release];
-        }
-
-        UIView *rSep = [[UIView alloc] initWithFrame:CGRectMake(14, rowH - 1, lw - 14, 1)];
-        rSep.backgroundColor = sepBg;
-        rSep.opaque = YES;
-        rSep.userInteractionEnabled = NO;
-        [row addSubview:rSep];
-        [rSep release];
-
-        [_bootScroll addSubview:row];
-    }
-    _bootScroll.contentSize = CGSizeMake(lw, n * rowH);
-
-    if (_selectedBootLabel) {
-        NSString *shortLbl = [_selectedBootLabel length] > 16
-            ? [[_selectedBootLabel substringToIndex:15] stringByAppendingString:@"..."]
-            : _selectedBootLabel;
-        [_bootConfirmBtn setTitle:[NSString stringWithFormat:@"Boot -> %@", shortLbl] forState:UIControlStateNormal];
-        _bootConfirmBtn.backgroundColor = [UIColor colorWithRed:0.0f green:0.47f blue:0.83f alpha:1.0f];
-        _bootConfirmBtn.enabled = YES;
-    } else {
-        [_bootConfirmBtn setTitle:@"Choisis un OS..." forState:UIControlStateNormal];
-        _bootConfirmBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.21f blue:0.28f alpha:1.0f];
-        _bootConfirmBtn.enabled = NO;
-    }
-}
-
-- (void)showBootEntriesData:(NSDictionary *)data {
-    [self buildBootPickerIfNeeded];
-    NSArray *entries = [data objectForKey:@"entries"];
-    if (![entries isKindOfClass:[NSArray class]]) entries = [NSArray array];
-    [_bootEntries release];
-    _bootEntries = [entries retain];
-
-    // Pre-select first non-current OS (e.g. Windows when on Fedora) for 1-tap convenience!
-    [_selectedBootId release]; _selectedBootId = nil;
-    [_selectedBootLabel release]; _selectedBootLabel = nil;
-    for (NSDictionary *it in _bootEntries) {
-        if (![[it objectForKey:@"current"] boolValue]) {
-            _selectedBootId = [[it objectForKey:@"id"] retain];
-            _selectedBootLabel = [[it objectForKey:@"label"] retain];
-            break;
-        }
-    }
-    if (!_selectedBootId && [_bootEntries count] > 0) {
-        NSDictionary *first = [_bootEntries objectAtIndex:0];
-        _selectedBootId = [[first objectForKey:@"id"] retain];
-        _selectedBootLabel = [[first objectForKey:@"label"] retain];
-    }
-
-    [self rebuildBootListUI];
-    _bootBackdrop.hidden = NO;
-    [self.view bringSubviewToFront:_bootBackdrop];
-}
-
-- (void)onTapBootRow:(UIButton *)sender {
-    NSInteger idx = sender.tag;
-    if (idx < 0 || idx >= (NSInteger)[_bootEntries count]) return;
-    NSDictionary *it = [_bootEntries objectAtIndex:idx];
-    [_selectedBootId release];
-    _selectedBootId = [[it objectForKey:@"id"] retain];
-    [_selectedBootLabel release];
-    _selectedBootLabel = [[it objectForKey:@"label"] retain];
-    [self rebuildBootListUI];
-}
-
-- (void)onConfirmBootSelected {
-    if (!_selectedBootId || [_selectedBootId length] == 0) return;
-    _bootBackdrop.hidden = YES;
-    NSData *d = [_selectedBootId dataUsingEncoding:NSUTF8StringEncoding];
-    [self sendFrameType:MSG_BOOT_SELECT payload:[d bytes] length:(uint32_t)[d length]];
-}
-
-- (void)onCloseBootPicker {
-    _bootBackdrop.hidden = YES;
 }
 
 // ---------------------------------------------------------------------------
@@ -2404,7 +2165,7 @@ static void registerBundledFontsOnce(void) {
         vLbl.tag = 900;
         vLbl.backgroundColor = cardBg;
         vLbl.opaque = YES;
-        vLbl.textAlignment = UITextAlignmentRight;
+        vLbl.textAlignment = NSTextAlignmentRight;
         vLbl.font = [UIFont boldSystemFontOfSize:13.0f];
         vLbl.textColor = [UIColor colorWithRed:0.45f green:0.78f blue:1.0f alpha:1.0f];
         vLbl.text = muted ? @"MUTE" : [NSString stringWithFormat:@"%d%%", vol];
@@ -2460,7 +2221,7 @@ static void registerBundledFontsOnce(void) {
         empty.backgroundColor = _discordScroll.backgroundColor;
         empty.opaque = YES;
         empty.numberOfLines = 2;
-        empty.textAlignment = UITextAlignmentCenter;
+        empty.textAlignment = NSTextAlignmentCenter;
         empty.font = [UIFont systemFontOfSize:14.0f];
         empty.textColor = [UIColor colorWithRed:0.55f green:0.60f blue:0.70f alpha:1.0f];
         empty.text = ([ch length] > 0)
@@ -2540,7 +2301,7 @@ static void registerBundledFontsOnce(void) {
         vLbl.tag = 900;
         vLbl.backgroundColor = cardBg;
         vLbl.opaque = YES;
-        vLbl.textAlignment = UITextAlignmentRight;
+        vLbl.textAlignment = NSTextAlignmentRight;
         vLbl.font = [UIFont boldSystemFontOfSize:13.0f];
         vLbl.textColor = muted
             ? [UIColor colorWithRed:0.95f green:0.32f blue:0.32f alpha:1.0f]
@@ -2702,7 +2463,7 @@ static void registerBundledFontsOnce(void) {
     _brightValLabel = [[UILabel alloc] initWithFrame:CGRectMake(pw - 90, 48, 70, 20)];
     _brightValLabel.backgroundColor = panelBg;
     _brightValLabel.opaque = YES;
-    _brightValLabel.textAlignment = UITextAlignmentRight;
+    _brightValLabel.textAlignment = NSTextAlignmentRight;
     _brightValLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     _brightValLabel.textColor = [UIColor colorWithRed:0.95f green:0.75f blue:0.25f alpha:1.0f];
     _brightValLabel.text = @"100%";
@@ -2747,7 +2508,7 @@ static void registerBundledFontsOnce(void) {
     _ipadBrightValLabel = [[UILabel alloc] initWithFrame:CGRectMake(pw - 90, 150, 70, 20)];
     _ipadBrightValLabel.backgroundColor = panelBg;
     _ipadBrightValLabel.opaque = YES;
-    _ipadBrightValLabel.textAlignment = UITextAlignmentRight;
+    _ipadBrightValLabel.textAlignment = NSTextAlignmentRight;
     _ipadBrightValLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     _ipadBrightValLabel.textColor = [UIColor colorWithRed:0.35f green:0.72f blue:1.0f alpha:1.0f];
     _ipadBrightValLabel.text = [NSString stringWithFormat:@"%d%%", (int)(initIpadB * 100.0f + 0.5f)];
@@ -2830,7 +2591,7 @@ static void registerBundledFontsOnce(void) {
         sb.layer.cornerRadius = 10.0f;
         sb.layer.borderWidth = 1.0f;
         sb.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-        sb.titleLabel.lineBreakMode = UILineBreakModeTailTruncation;
+        sb.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         sb.contentEdgeInsets = UIEdgeInsetsMake(0, 12, 0, 12);
         [sb setTitle:lbl forState:UIControlStateNormal];
         if (active) {
@@ -3288,7 +3049,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
             UILabel *nameLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, cellW - 28, 22)];
             nameLbl.backgroundColor = bg;
             nameLbl.opaque = YES;
-            nameLbl.textAlignment = UITextAlignmentLeft;
+            nameLbl.textAlignment = NSTextAlignmentLeft;
             nameLbl.font = [UIFont boldSystemFontOfSize:16.0f];
             nameLbl.textColor = [UIColor colorWithRed:0.68f green:0.73f blue:0.82f alpha:1.0f];
             nameLbl.text = [labelTxt uppercaseString];
@@ -3299,7 +3060,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
             UILabel *iconLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 34, cellW - 28, 46)];
             iconLbl.backgroundColor = bg;
             iconLbl.opaque = YES;
-            iconLbl.textAlignment = UITextAlignmentLeft;
+            iconLbl.textAlignment = NSTextAlignmentLeft;
             iconLbl.font = [UIFont boldSystemFontOfSize:40.0f];
             iconLbl.adjustsFontSizeToFitWidth = YES;
             iconLbl.minimumFontSize = 22.0f;
@@ -3315,7 +3076,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
             UILabel *subLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 82, cellW - 28, 82)];
             subLbl.backgroundColor = bg;
             subLbl.opaque = YES;
-            subLbl.textAlignment = UITextAlignmentLeft;
+            subLbl.textAlignment = NSTextAlignmentLeft;
             subLbl.numberOfLines = 3;
             subLbl.font = [UIFont boldSystemFontOfSize:21.0f];
             subLbl.textColor = bd;
@@ -3829,15 +3590,6 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [self onToggleClipboardPanel];
                         }
                     });
-                } else if (mtype == MSG_BOOT_ENTRIES && len > 0) {
-                    id parsed = [NSJSONSerialization JSONObjectWithData:buf options:0 error:nil];
-                    if ([parsed isKindOfClass:[NSDictionary class]]) {
-                        NSDictionary *retained = [parsed retain];
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            [self showBootEntriesData:retained];
-                            [retained release];
-                        });
-                    }
                 } else if (mtype == MSG_TERM_OUT && len > 0) {
                     NSString *chunk = [[NSString alloc] initWithData:buf encoding:NSUTF8StringEncoding];
                     if (chunk) {

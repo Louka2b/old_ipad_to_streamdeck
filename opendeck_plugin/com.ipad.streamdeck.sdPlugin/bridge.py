@@ -297,6 +297,10 @@ class OpenDeckBridge:
                         self._ev_cond.wait(timeout=1.0)
                     if not self.running:
                         break
+                # Coalesce rapid scene-switch bursts (15 icons in ~10ms) into 1 atomic HTTP batch!
+                if self._pending_clear or self._pending_images:
+                    time.sleep(0.015)
+                with self._ev_cond:
                     if self._pending_clear:
                         batch.append({"event": "setImage", "position": None, "image": None})
                         self._pending_clear = False
