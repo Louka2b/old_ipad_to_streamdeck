@@ -928,11 +928,7 @@ static float parseWidgetPercent(NSString *val) {
         _discordHeaderLbl.text = @"Vocal Discord";
     }
 
-    NSArray *soundboards = [_discordVoice objectForKey:@"soundboards"];
-    BOOL hasUsers = ([users isKindOfClass:[NSArray class]] && [users count] > 0);
-    BOOL hasSB = ([soundboards isKindOfClass:[NSArray class]] && [soundboards count] > 0);
-
-    if (!hasUsers && !hasSB) {
+    if (![users isKindOfClass:[NSArray class]] || [users count] == 0) {
         UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(10, 40, w - 20, 60)];
         empty.backgroundColor = _discordScroll.backgroundColor;
         empty.opaque = YES;
@@ -953,13 +949,12 @@ static float parseWidgetPercent(NSString *val) {
     CGFloat rowH = 76.0f;
     UIColor *cardBg = [UIColor colorWithRed:0.135f green:0.135f blue:0.215f alpha:1.0f];
 
-    if (hasUsers) for (NSInteger i = 0; i < (NSInteger)[users count]; i++) {
+    for (NSInteger i = 0; i < (NSInteger)[users count]; i++) {
         NSDictionary *u = [users objectAtIndex:i];
         NSString *uid = [u objectForKey:@"id"] ?: @"";
         NSString *name = [u objectForKey:@"name"] ?: @"User";
         int vol = [[u objectForKey:@"volume"] intValue];
         BOOL muted = [[u objectForKey:@"mute"] boolValue] || (vol == 0);
-        BOOL sbMuted = [[u objectForKey:@"sbMuted"] boolValue];
 
         UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
         card.backgroundColor = cardBg;
@@ -1001,7 +996,7 @@ static float parseWidgetPercent(NSString *val) {
         [ppBtn addTarget:self action:@selector(onDiscordUserMuteTap:) forControlEvents:UIControlEventTouchDown];
         [card addSubview:ppBtn];
 
-        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 8, w - 196, 22)];
+        UILabel *nLbl = [[UILabel alloc] initWithFrame:CGRectMake(66, 8, w - 134, 22)];
         nLbl.backgroundColor = cardBg;
         nLbl.opaque = YES;
         nLbl.font = [UIFont boldSystemFontOfSize:14.0f];
@@ -1012,7 +1007,7 @@ static float parseWidgetPercent(NSString *val) {
         [card addSubview:nLbl];
         [nLbl release];
 
-        UILabel *vLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 126, 8, 52, 22)];
+        UILabel *vLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 64, 8, 52, 22)];
         vLbl.tag = 900;
         vLbl.backgroundColor = cardBg;
         vLbl.opaque = YES;
@@ -1024,20 +1019,6 @@ static float parseWidgetPercent(NSString *val) {
         vLbl.text = muted ? @"MUTE" : [NSString stringWithFormat:@"%d%%", vol];
         [card addSubview:vLbl];
         [vLbl release];
-
-        // Per-user Soundboard Mute button (powered by Vencord IpadStreamDeckBridge)
-        UIButton *sbBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-        sbBtn.frame = CGRectMake(w - 66, 6, 56, 26);
-        sbBtn.tag = i;
-        sbBtn.layer.cornerRadius = 7.0f;
-        sbBtn.titleLabel.font = [UIFont boldSystemFontOfSize:10.0f];
-        sbBtn.backgroundColor = sbMuted
-            ? [UIColor colorWithRed:0.85f green:0.21f blue:0.20f alpha:1.0f]
-            : [UIColor colorWithRed:0.25f green:0.23f blue:0.40f alpha:1.0f];
-        [sbBtn setTitle:(sbMuted ? @"SB OFF" : @"SB") forState:UIControlStateNormal];
-        [sbBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [sbBtn addTarget:self action:@selector(onDiscordUserSBMuteTap:) forControlEvents:UIControlEventTouchDown];
-        [card addSubview:sbBtn];
 
         UISlider *sl = [[UISlider alloc] initWithFrame:CGRectMake(66, 40, w - 78, 28)];
         sl.tag = i;
@@ -1055,81 +1036,16 @@ static float parseWidgetPercent(NSString *val) {
         [card release];
         y += rowH + 10.0f;
     }
-
-    // Favorite Discord Soundboards section right below voice participants
-    if (hasSB) {
-        if (y > 0) y += 6.0f;
-        UILabel *sbHdr = [[UILabel alloc] initWithFrame:CGRectMake(4, y, w - 8, 22)];
-        sbHdr.backgroundColor = _discordScroll.backgroundColor;
-        sbHdr.opaque = YES;
-        sbHdr.font = [UIFont boldSystemFontOfSize:13.0f];
-        sbHdr.textColor = [UIColor colorWithRed:0.68f green:0.64f blue:0.95f alpha:1.0f];
-        sbHdr.text = @"Soundboards Favoris";
-        [_discordScroll addSubview:sbHdr];
-        [sbHdr release];
-        y += 28.0f;
-
-        CGFloat sbGap = 8.0f;
-        CGFloat sbW = floorf((w - sbGap) / 2.0f);
-        CGFloat sbH = 42.0f;
-        for (NSInteger j = 0; j < (NSInteger)[soundboards count]; j++) {
-            NSDictionary *sb = [soundboards objectAtIndex:j];
-            NSString *sName = [sb objectForKey:@"name"] ?: @"Sound";
-            CGFloat col = (j % 2 == 0) ? 0.0f : (sbW + sbGap);
-            CGFloat rowY = y + floorf(j / 2) * (sbH + sbGap);
-
-            UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
-            b.frame = CGRectMake(col, rowY, sbW, sbH);
-            b.tag = j;
-            b.backgroundColor = [UIColor colorWithRed:0.17f green:0.16f blue:0.28f alpha:1.0f];
-            b.layer.cornerRadius = 10.0f;
-            b.layer.borderWidth = 1.0f;
-            b.layer.borderColor = [UIColor colorWithRed:0.34f green:0.30f blue:0.58f alpha:1.0f].CGColor;
-            b.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
-            b.titleLabel.lineBreakMode = UILineBreakModeTailTruncation;
-            b.contentEdgeInsets = UIEdgeInsetsMake(0, 8, 0, 8);
-            [b setTitle:sName forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-            [b setTitleColor:[UIColor colorWithRed:0.65f green:0.82f blue:1.0f alpha:1.0f] forState:UIControlStateHighlighted];
-            [b addTarget:self action:@selector(onFavoriteSoundboardTap:) forControlEvents:UIControlEventTouchDown];
-            [_discordScroll addSubview:b];
-        }
-        NSInteger rows = ([soundboards count] + 1) / 2;
-        y += rows * (sbH + sbGap);
-    }
     _discordScroll.contentSize = CGSizeMake(w, MAX(y, _discordScroll.bounds.size.height));
 }
 
-- (void)onDiscordUserSBMuteTap:(UIButton *)sender {
-    NSArray *users = [_discordVoice objectForKey:@"users"];
-    if (sender.tag < 0 || sender.tag >= (NSInteger)[users count]) return;
-    NSString *uid = [[users objectAtIndex:sender.tag] objectForKey:@"id"];
-    if (![uid isKindOfClass:[NSString class]] || [uid length] == 0) return;
-    const char *cstr = [uid UTF8String];
-    size_t slen = strlen(cstr);
-    if (slen > 64) slen = 64;
-    uint8_t buf[66];
+- (void)onSoundboardMuteTap {
+    const char *tag = "__soundboard__";
+    size_t slen = strlen(tag);
+    uint8_t buf[32];
     buf[0] = 0;
-    buf[1] = 2; // flag 2 = toggle per-user Soundboard mute
-    memcpy(buf + 2, cstr, slen);
-    [self sendFrameType:MSG_DISCORD_VOL payload:buf length:(uint32_t)(2 + slen)];
-}
-
-- (void)onFavoriteSoundboardTap:(UIButton *)sender {
-    NSArray *sbs = [_discordVoice objectForKey:@"soundboards"];
-    if (sender.tag < 0 || sender.tag >= (NSInteger)[sbs count]) return;
-    NSDictionary *sb = [sbs objectAtIndex:sender.tag];
-    NSString *gid = [sb objectForKey:@"guildId"] ?: @"0";
-    NSString *sid = [sb objectForKey:@"id"] ?: @"";
-    if ([sid length] == 0) return;
-    NSString *combined = [NSString stringWithFormat:@"%@:%@", gid, sid];
-    const char *cstr = [combined UTF8String];
-    size_t slen = strlen(cstr);
-    if (slen > 80) slen = 80;
-    uint8_t buf[84];
-    buf[0] = 0;
-    buf[1] = 3; // flag 3 = play favorite soundboard
-    memcpy(buf + 2, cstr, slen);
+    buf[1] = 1;
+    memcpy(buf + 2, tag, slen);
     [self sendFrameType:MSG_DISCORD_VOL payload:buf length:(uint32_t)(2 + slen)];
 }
 

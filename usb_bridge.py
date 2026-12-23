@@ -303,8 +303,8 @@ class USBDeckBridge:
                     vol_pct, mute_flag = payload[0], payload[1]
                     uid = payload[2:].decode("utf-8", "ignore").strip()
                     if uid and "on_discord_vol" in self.cb:
-                        self.cb["on_discord_vol"](uid, vol_pct, mute_flag)
-                        if mute_flag in (1, 2):
+                        self.cb["on_discord_vol"](uid, vol_pct, mute_flag == 1)
+                        if mute_flag == 1:
                             self.push_widgets()
                 elif msg_type == MSG_PING:
                     pass

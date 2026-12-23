@@ -244,9 +244,6 @@ _prev_net = None
 DISCORD_VOICE = DiscordVoiceClient()
 SOUNDBOARD_MUTER = DiscordSoundboardMuter()
 CIDER_NP = CiderNowPlaying()
-_vencord_lock = threading.Lock()
-_vencord_state = {"favorites": [], "localSoundboardMutes": []}
-_vencord_cmds = []
 
 
 def _read_hwmon_sensors():
@@ -967,11 +964,6 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 self.end_headers()
         elif path == "/api/opendeck/status":
             self._send_json(OPENDECK.snapshot(since_version=-1))
-        elif path == "/api/vencord/poll":
-            with _vencord_lock:
-                cmds = list(_vencord_cmds)
-                _vencord_cmds.clear()
-            self._send_json({"commands": cmds})
         elif path.startswith("/api/opendeck/img/"):
             pos_str = path[len("/api/opendeck/img/"):].strip("/")
             item = OPENDECK.get_image_bytes(pos_str)
@@ -1114,24 +1106,6 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     USB_BRIDGE.push_widgets()
                 self._send_json({"ok": True, "soundboardMuted": st})
 
-            elif path == "/api/vencord/sync":
-                body = self._read_json_body()
-                changed = False
-                with _vencord_lock:
-                    favs = body.get("favorites")
-                    mutes = body.get("localSoundboardMutes")
-                    if isinstance(favs, list) and favs != _vencord_state["favorites"]:
-                        _vencord_state["favorites"] = favs[:24]
-                        changed = True
-                    if isinstance(mutes, list) and mutes != _vencord_state["localSoundboardMutes"]:
-                        _vencord_state["localSoundboardMutes"] = [str(x) for x in mutes]
-                        changed = True
-                    cmds = list(_vencord_cmds)
-                    _vencord_cmds.clear()
-                if changed and USB_BRIDGE is not None:
-                    USB_BRIDGE.push_widgets()
-                self._send_json({"ok": True, "commands": cmds})
-
             else:
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
@@ -1186,23 +1160,14 @@ def _init_usb_bridge():
     global USB_BRIDGE
 
     def _get_widgets_payload():
-        with _vencord_lock:
-            sb_mutes = set(_vencord_state["localSoundboardMutes"])
-            sb_favs = list(_vencord_state["favorites"])
-        dv_raw = _widget_cache.get("discordVoice") or {}
-        dv_users = []
-        for u in (dv_raw.get("users") or []):
-            uc = dict(u)
-            uc["sbMuted"] = str(uc.get("id", "")) in sb_mutes
-            dv_users.append(uc)
         return {
             "widgets": get_widgets(),
             "audioSinks": list(_widget_cache.get("sinks") or []),
             "mixerApps": list(_widget_cache.get("mixerApps") or []),
             "discordVoice": {
-                "channel": dv_raw.get("channel", ""),
-                "users": dv_users,
-                "soundboards": sb_favs,
+                "channel": (_widget_cache.get("discordVoice") or {}).get("channel", ""),
+                "users": list((_widget_cache.get("discordVoice") or {}).get("users") or []),
+                "soundboardMuted": SOUNDBOARD_MUTER.muted,
             },
             "nowPlaying": dict(_widget_cache.get("nowPlaying") or {"title": "", "artist": "", "album": ""}),
             "toggleStates": dict(_toggle_states),
@@ -1282,30 +1247,20 @@ def _init_usb_bridge():
         if toggle_mute:
             _widget_cache["mixerApps"] = read_mixer_apps()
 
-    def _on_discord_vol(uid, vol_pct, mute_flag):
-        mf = int(mute_flag)
-        if mf == 2:
-            # Per-user Soundboard Mute via Vencord plugin
-            with _vencord_lock:
-                _vencord_cmds.append({"cmd": "toggleUserSB", "userId": str(uid)})
-                # Optimistic local toggle for snappy UI feedback
-                if str(uid) in _vencord_state["localSoundboardMutes"]:
-                    _vencord_state["localSoundboardMutes"].remove(str(uid))
-                else:
-                    _vencord_state["localSoundboardMutes"].append(str(uid))
+    def _on_discord_vol(uid, vol_pct, toggle_mute):
+        if uid == "__soundboard__":
+            SOUNDBOARD_MUTER.toggle()
+            _widget_cache["discordVoice"] = {
+                "channel": DISCORD_VOICE.channel_name,
+                "users": list(DISCORD_VOICE.users),
+                "soundboardMuted": SOUNDBOARD_MUTER.muted,
+            }
             return
-        if mf == 3:
-            # Play favorite Soundboard via Vencord plugin ("guildId:soundId")
-            parts = str(uid).split(":", 1)
-            if len(parts) == 2:
-                with _vencord_lock:
-                    _vencord_cmds.append({"cmd": "playSound", "guildId": parts[0], "soundId": parts[1]})
-            return
-        toggle_mute = (mf == 1)
         DISCORD_VOICE.set_user_voice(uid, volume=None if toggle_mute else vol_pct, toggle_mute=toggle_mute)
         _widget_cache["discordVoice"] = {
             "channel": DISCORD_VOICE.channel_name,
             "users": list(DISCORD_VOICE.users),
+            "soundboardMuted": SOUNDBOARD_MUTER.muted,
         }
 
     def _on_media_cmd(cmd_id):
