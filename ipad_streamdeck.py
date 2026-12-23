@@ -1241,6 +1241,19 @@ def _monitor_worker_loop():
                 t = threading.Thread(target=_run_one, daemon=True)
                 t.start()
                 threads.append(t)
+            # Also control vertical monitor (DP-2, PHL 223V5 without DDC/CI) via KDE kscreen-doctor!
+            if bus == 0 and vcp == 0x10 and shutil.which("kscreen-doctor"):
+                def _run_kscreen(v=max(10, min(100, int(val)))):
+                    try:
+                        subprocess.run(
+                            ["kscreen-doctor", f"output.DP-2.brightness.{v}"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0
+                        )
+                    except Exception:
+                        pass
+                tk = threading.Thread(target=_run_kscreen, daemon=True)
+                tk.start()
+                threads.append(tk)
             for t in threads:
                 t.join(timeout=4.5)
 
