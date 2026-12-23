@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<title>Redemarrer sur un OS</title>
+<style>
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; padding: 12px; background: #1e1e22; color: #e5e7eb; font-size: 13px; }
+  .row { margin-bottom: 12px; }
+  label { display: block; margin-bottom: 5px; color: #9ca3af; font-size: 12px; font-weight: 600; }
+  select {
+    width: 100%; padding: 7px 9px; border-radius: 6px;
+    border: 1px solid #374151; background: #111318; color: #f3f4f6; font-size: 13px;
+  }
+  .chk { display: flex; align-items: center; gap: 8px; cursor: pointer; color: #d1d5db; font-weight: 500; }
+  .chk input { width: 15px; height: 15px; accent-color: #3b82f6; }
+  .hint { font-size: 11px; color: #9ca3af; margin-top: 6px; line-height: 1.4; }
+  .btn {
+    margin-top: 6px; padding: 5px 10px; border-radius: 5px; border: 1px solid #374151;
+    background: #272a33; color: #e5e7eb; font-size: 12px; cursor: pointer;
+  }
+  .btn:hover { background: #323642; }
+</style>
+</head>
+<body>
+  <div class="row">
+    <label for="osSelect">OS / Entree UEFI cible</label>
+    <select id="osSelect">
+      <option value="ask">Demander a chaque fois (menu iPad)</option>
+    </select>
+    <button class="btn" id="refreshBtn" type="button">Actualiser la liste des OS</button>
+  </div>
+  <div class="row">
+    <label class="chk">
+      <input type="checkbox" id="confirmChk" checked />
+      Demander confirmation sur l'iPad avant de redemarrer
+    </label>
+    <div class="hint">
+      L'OS choisi est memorise dans ce bouton : clique dessus pour redemarrer directement sur cet OS (UEFI BootNext).
+    </div>
+  </div>
+<script>
+  let ws = null;
+  let piUUID = "";
+  let currentSettings = { bootId: "ask", bootLabel: "", confirm: true };
+  let bootEntries = [];
+
+  function saveSettings() {
+    const sel = document.getElementById("osSelect");
+    const chk = document.getElementById("confirmChk");
+    const bootId = sel.value || "ask";
+    const found = bootEntries.find(e => e.id === bootId);
+    currentSettings = {
+      bootId: bootId,
+      bootLabel: found ? found.label : "",
+      confirm: !!chk.checked
+    };
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({
+        event: "setSettings",
+        context: piUUID,
+        payload: currentSettings
+      }));
+    }
+  }
+
+  function renderSelect() {
+    const sel = document.getElementById("osSelect");
+    const wanted = currentSettings.bootId || "ask";
+    sel.innerHTML = "";
+    const optAsk = document.createElement("option");
+    optAsk.value = "ask";
+    optAsk.textContent = "Demander a chaque fois (menu iPad)";
+    sel.appendChild(optAsk);
+
+    let matched = (wanted === "ask");
+    for (const e of bootEntries) {
+      const opt = document.createElement("option");
+      opt.value = e.id;
+      opt.textContent = e.id + " — " + e.label + (e.current ? " (Actuel)" : "");
+      sel.appendChild(opt);
+      if (e.id === wanted) matched = true;
+    }
+    if (!matched && wanted) {
+      const opt = document.createElement("option");
+      opt.value = wanted;
+      opt.textContent = wanted + (currentSettings.bootLabel ? " — " + currentSettings.bootLabel : "");
+      sel.appendChild(opt);
+    }
+    sel.value = wanted;
+    document.getElementById("confirmChk").checked = (currentSettings.confirm !== false);
+  }
+
+  async function loadEntries() {
+    try {
+      const r = await fetch("http://127.0.0.1:8765/api/system/boot_entries");
+      const d = await r.json();
+      bootEntries = Array.isArray(d.entries) ? d.entries : [];
+    } catch (e) {
+      bootEntries = [];
+    }
+    renderSelect();
+  }
+
+  document.getElementById("osSelect").addEventListener("change", saveSettings);
+  document.getElementById("confirmChk").addEventListener("change", saveSettings);
+  document.getElementById("refreshBtn").addEventListener("click", loadEntries);
+
+  function connectElgatoStreamDeckSocket(inPort, inPropertyInspectorUUID, inRegisterEvent, inInfo, inActionInfo) {
+    piUUID = inPropertyInspectorUUID;
+    try {
+      const info = JSON.parse(inActionInfo);
+      if (info && info.payload && info.payload.settings) {
+        currentSettings = Object.assign({ bootId: "ask", bootLabel: "", confirm: true }, info.payload.settings);
+      }
+    } catch (e) {}
+
+    ws = new WebSocket("ws://127.0.0.1:" + inPort);
+    ws.onopen = function () {
+      ws.send(JSON.stringify({ event: inRegisterEvent, uuid: piUUID }));
+      ws.send(JSON.stringify({ event: "getSettings", context: piUUID }));
+    };
+    ws.onmessage = function (evt) {
+      try {
+        const msg = JSON.parse(evt.data);
+        if (msg.event === "didReceiveSettings" && msg.payload && msg.payload.settings) {
+          currentSettings = Object.assign({ bootId: "ask", bootLabel: "", confirm: true }, msg.payload.settings);
+          renderSelect();
+        }
+      } catch (e) {}
+    };
+    loadEntries();
+  }
+</script>
+</body>
+</html>

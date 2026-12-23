@@ -394,22 +394,33 @@ class OpenDeckBridge:
                     self._queue_bridge_event(msg)
                 elif ev == "keyDown":
                     act = msg.get("action", "")
-                    ep = {
-                        "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
-                        "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",
-                        "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
-                        "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
-                        "com.ipad.streamdeck.lock": "/api/system/lock",
-                        "com.ipad.streamdeck.reboot_windows": "/api/system/reboot_windows",
-                        "com.ipad.streamdeck.screens_off": "/api/system/screens_off",
-                    }.get(act)
-                    if ep:
-                        def _fire(path=ep):
+                    settings = (msg.get("payload") or {}).get("settings") or {}
+                    if act == "com.ipad.streamdeck.reboot_windows":
+                        def _fire_boot(st=settings):
                             try:
-                                http_post_json(path, {}, timeout=2)
+                                if st.get("bootId"):
+                                    http_post_json("/api/system/reboot_os", st, timeout=2)
+                                else:
+                                    http_post_json("/api/system/reboot_windows", {}, timeout=2)
                             except Exception:
                                 pass
-                        threading.Thread(target=_fire, daemon=True).start()
+                        threading.Thread(target=_fire_boot, daemon=True).start()
+                    else:
+                        ep = {
+                            "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
+                            "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",
+                            "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
+                            "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
+                            "com.ipad.streamdeck.lock": "/api/system/lock",
+                            "com.ipad.streamdeck.screens_off": "/api/system/screens_off",
+                        }.get(act)
+                        if ep:
+                            def _fire(path=ep):
+                                try:
+                                    http_post_json(path, {}, timeout=2)
+                                except Exception:
+                                    pass
+                            threading.Thread(target=_fire, daemon=True).start()
         finally:
             self.running = False
             with self._ev_cond:

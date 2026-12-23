@@ -1293,6 +1293,7 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
@@ -1351,6 +1352,8 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     if not fn.startswith("."):
                         files.append("/assets/" + fn)
             self._send_json({"ok": True, "assets": files})
+        elif path == "/api/system/boot_entries":
+            self._send_json({"ok": True, "entries": _read_boot_entries()})
         elif path.startswith("/download/"):
             fn = os.path.basename(path[len("/download/"):])
             full = os.path.join(BASE_DIR, "dist", fn)
@@ -1542,6 +1545,25 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 threading.Thread(target=_push_boots, daemon=True).start()
                 self._send_json({"ok": True})
 
+            elif path == "/api/system/reboot_os":
+                data = self._read_json_body()
+                boot_id = str(data.get("bootId", "")).strip()
+                boot_lbl = str(data.get("bootLabel", "")).strip() or boot_id
+                confirm = bool(data.get("confirm", False))
+                if not boot_id or boot_id == "ask":
+                    def _push_boots():
+                        entries = _read_boot_entries()
+                        if USB_BRIDGE is not None:
+                            USB_BRIDGE.push_boot_entries({"entries": entries})
+                    threading.Thread(target=_push_boots, daemon=True).start()
+                elif confirm and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_boot_entries({"entries": [{"id": boot_id, "label": boot_lbl, "current": False}]})
+                else:
+                    def _do_boot():
+                        _reboot_to_boot_id(boot_id)
+                    threading.Thread(target=_do_boot, daemon=True).start()
+                self._send_json({"ok": True})
+
             elif path == "/api/system/lock":
                 def _do_lock():
                     if IS_WINDOWS:
@@ -1717,6 +1739,17 @@ def _read_boot_entries():
     except Exception:
         pass
     return entries
+
+
+def _reboot_to_boot_id(boot_id):
+    if IS_WINDOWS:
+        if boot_id and boot_id != "reboot":
+            subprocess.run(["bcdedit", "/set", "{fwbootmgr}", "bootsequence", boot_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+        win_backend.system_power("reboot")
+    else:
+        if re.match(r"^[0-9A-Fa-f]{4}$", str(boot_id)):
+            subprocess.run(["sudo", "-n", "/usr/sbin/efibootmgr", "-n", str(boot_id)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
+        subprocess.run(["systemctl", "reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _init_usb_bridge():
@@ -2266,16 +2299,7 @@ def _init_usb_bridge():
                 threading.Thread(target=_do_paste, daemon=True).start()
 
     def _on_boot_select(boot_id):
-        def _run():
-            if IS_WINDOWS:
-                if boot_id != "reboot":
-                    subprocess.run(["bcdedit", "/set", "{fwbootmgr}", "bootsequence", boot_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
-                win_backend.system_power("reboot")
-            else:
-                if re.match(r"^[0-9A-Fa-f]{4}$", boot_id):
-                    subprocess.run(["sudo", "-n", "/usr/sbin/efibootmgr", "-n", boot_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3.0)
-                subprocess.run(["systemctl", "reboot"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        threading.Thread(target=_run, daemon=True).start()
+        threading.Thread(target=lambda: _reboot_to_boot_id(boot_id), daemon=True).start()
 
     def _on_cider_jump(idx):
         def _run():
