@@ -112,13 +112,14 @@ static AudioQueueRef gAudioQueue = NULL;
 static AudioQueueBufferRef gAudioBufs[AQ_NUM_BUFS];
 static BOOL gAudioBufFree[AQ_NUM_BUFS];
 static pthread_mutex_t gAudioMutex = PTHREAD_MUTEX_INITIALIZER;
-static BOOL gAudioStarted = NO;
+static int gAudioQueuedCount = 0;
 
 static void aqOutputCallback(void *inUserData, AudioQueueRef inAQ, AudioQueueBufferRef inBuffer) {
     pthread_mutex_lock(&gAudioMutex);
     for (int i = 0; i < AQ_NUM_BUFS; i++) {
         if (gAudioBufs[i] == inBuffer) {
             gAudioBufFree[i] = YES;
+            if (gAudioQueuedCount > 0) gAudioQueuedCount--;
             break;
         }
     }
@@ -177,10 +178,12 @@ static void aqPushPCM(const void *data, uint32_t len) {
         for (uint32_t k = 0; k < chunk; k++) dst[k] = p[k];
         gAudioBufs[slot]->mAudioDataByteSize = chunk;
         gAudioBufFree[slot] = NO;
+        BOOL wasIdle = (gAudioQueuedCount == 0);
+        gAudioQueuedCount++;
         AudioQueueEnqueueBuffer(gAudioQueue, gAudioBufs[slot], 0, NULL);
-        if (!gAudioStarted) {
+        if (wasIdle) {
+            AudioSessionSetActive(true);
             AudioQueueStart(gAudioQueue, NULL);
-            gAudioStarted = YES;
         }
         p += chunk;
         rem -= chunk;

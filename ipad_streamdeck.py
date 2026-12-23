@@ -1752,11 +1752,15 @@ def _ipad_audio_streamer_loop():
                         stderr=subprocess.DEVNULL,
                     )
                     print("[Audio-iPad] Streaming audio PC -> iPad 1 demarre !", flush=True)
-                chunk = proc.stdout.read(4096)
+                # Non-blocking select so switching back to headset NEVER blocks forever!
+                rlist, _, _ = select.select([proc.stdout], [], [], 0.25)
+                if not rlist:
+                    continue
+                chunk = os.read(proc.stdout.fileno(), 4096)
                 if not chunk:
                     proc.terminate()
                     proc = None
-                    time.sleep(0.3)
+                    time.sleep(0.2)
                     continue
                 if USB_BRIDGE is not None and USB_BRIDGE.connected:
                     USB_BRIDGE.push_audio_pcm(chunk)
@@ -1772,7 +1776,7 @@ def _ipad_audio_streamer_loop():
                             pass
                     proc = None
                     print("[Audio-iPad] Streaming audio PC -> iPad 1 arrete.", flush=True)
-                time.sleep(0.5)
+                time.sleep(0.35)
         except Exception:
             if proc is not None:
                 try:
