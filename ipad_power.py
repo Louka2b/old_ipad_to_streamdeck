@@ -129,15 +129,28 @@ def send_power_cmd(action):
     env = os.environ.copy()
     env["OPENSSL_ENABLE_SHA1_SIGNATURES"] = "1"
     cmd = ["ssh", "-p", str(local_port)] + SSH_OPTS + ["root@127.0.0.1", f"/usr/bin/deckpower {action}"]
+    rc = 255
     try:
         r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
-        return r.returncode
+        rc = r.returncode
+        if rc != 0:
+            err = r.stderr.decode("utf-8", "replace").strip()
+            if err:
+                print(f"[ipad_power] USB SSH rc={rc}: {err}", file=sys.stderr)
+    except Exception as e:
+        print(f"[ipad_power] USB SSH exception: {e}", file=sys.stderr)
     finally:
         stop_flag[0] = True
         try:
             srv.close()
         except Exception:
             pass
+
+    if rc != 0:
+        wrc = _ssh_wifi(action)
+        if wrc is not None:
+            return wrc
+    return rc
 
 
 def main():
