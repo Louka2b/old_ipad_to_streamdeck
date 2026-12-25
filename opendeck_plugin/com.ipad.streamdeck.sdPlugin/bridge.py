@@ -654,7 +654,31 @@ class OpenDeckBridge:
                 return cand
         return None
 
-    def _render_agy_quota_svg(self, g5, gw, c5, cw, err_txt=None):
+    def _fmt_reset_delta(self, iso_str):
+        if not iso_str:
+            return "--"
+        try:
+            import datetime
+            dt = datetime.datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+            now = datetime.datetime.now(datetime.timezone.utc)
+            sec = int((dt - now).total_seconds())
+            if sec <= 0:
+                return "now"
+            mins = sec // 60
+            if mins < 60:
+                return f"{max(1, mins)}m"
+            hrs = mins // 60
+            rem_m = mins % 60
+            if hrs < 24:
+                return f"{hrs}h{rem_m:02d}" if rem_m else f"{hrs}h"
+            days = hrs // 24
+            rem_h = hrs % 24
+            return f"{days}d{rem_h}h" if rem_h else f"{days}d"
+        except Exception:
+            return "--"
+
+    def _render_agy_quota_svg(self, g5, gw, c5, cw, err_txt=None, resets=None):
+        resets = resets or {}
         def _col(pct):
             if pct is None:
                 return "#64748B"
@@ -664,14 +688,16 @@ class OpenDeckBridge:
                 return "#FBBF24"
             return "#F87171"
 
-        def _row(y, tag, tag_col, p5, pw):
+        def _row(y, tag, tag_col, p5, pw, r5, rw):
             w5 = 0 if p5 is None else max(10, int(round(122.0 * max(0, min(100, p5)) / 100.0)))
             ww = 0 if pw is None else max(10, int(round(122.0 * max(0, min(100, pw)) / 100.0)))
             t5 = "--" if p5 is None else f"{int(p5)}%"
             tw = "--" if pw is None else f"{int(pw)}%"
+            rst_txt = f"5h:{r5 or '--'}  7d:{rw or '--'}"
             return (
                 f'<rect x="16" y="{y}" width="256" height="106" rx="22" fill="#121722"/>'
-                f'<text x="30" y="{y + 30}" fill="{tag_col}" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="700">{tag}</text>'
+                f'<text x="28" y="{y + 29}" fill="{tag_col}" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">{tag}</text>'
+                f'<text x="262" y="{y + 28}" text-anchor="end" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="13.5" font-weight="700">{rst_txt}</text>'
                 f'<text x="30" y="{y + 62}" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">5h</text>'
                 f'<rect x="64" y="{y + 48}" width="122" height="14" rx="7" fill="#1E2638"/>'
                 f'<rect x="64" y="{y + 48}" width="{w5}" height="14" rx="7" fill="{_col(p5)}"/>'
@@ -695,8 +721,8 @@ class OpenDeckBridge:
                 '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
                 '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
                 '<text x="144" y="42" text-anchor="middle" fill="#E2E8F0" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="700" letter-spacing="2">QUOTAS</text>'
-                + _row(56, "GEMINI", "#38BDF8", g5, gw)
-                + _row(170, "CLAUDE", "#A78BFA", c5, cw)
+                + _row(56, "GEMINI", "#38BDF8", g5, gw, resets.get("g5"), resets.get("gw"))
+                + _row(170, "CLAUDE", "#A78BFA", c5, cw, resets.get("c5"), resets.get("cw"))
                 + '</svg>'
             )
         return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
@@ -719,6 +745,7 @@ class OpenDeckBridge:
                 data = json.loads(out)
                 groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
                 g5 = gw = c5 = cw = None
+                resets = {}
                 for grp in groups:
                     gname = (grp.get("name") or "").lower()
                     is_gem = ("gemini" in gname)
@@ -728,17 +755,22 @@ class OpenDeckBridge:
                         if frac is None:
                             continue
                         pct = int(round(float(frac) * 100.0))
+                        r_str = self._fmt_reset_delta(b.get("reset_time"))
                         if is_gem:
                             if win == "5h":
                                 g5 = pct
+                                resets["g5"] = r_str
                             elif win == "weekly":
                                 gw = pct
+                                resets["gw"] = r_str
                         else:
                             if win == "5h":
                                 c5 = pct
+                                resets["c5"] = r_str
                             elif win == "weekly":
                                 cw = pct
-                uri = self._render_agy_quota_svg(g5, gw, c5, cw)
+                                resets["cw"] = r_str
+                uri = self._render_agy_quota_svg(g5, gw, c5, cw, resets=resets)
             with self._agy_lock:
                 self._agy_last_svg = uri
                 ctxs = list(self._agy_contexts)
