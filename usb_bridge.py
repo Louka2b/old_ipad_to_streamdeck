@@ -94,6 +94,7 @@ MSG_AGY_SEND = 0x27
 MSG_AGY_ACTION = 0x28
 MSG_SCREEN_CTRL = 0x29
 MSG_SCREEN_TOUCH = 0x2A
+MSG_SCREEN_KEY = 0x2B
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -647,6 +648,14 @@ class USBDeckBridge:
                     if "on_screen_touch" in self.cb:
                         try:
                             self.cb["on_screen_touch"](kind, arg1, arg2)
+                        except Exception:
+                            pass
+                elif msg_type == MSG_SCREEN_KEY and len(payload) > 0:
+                    if "on_screen_key" in self.cb:
+                        try:
+                            txt = payload.decode("utf-8", "ignore")
+                            if txt:
+                                self.cb["on_screen_key"](txt)
                         except Exception:
                             pass
                 elif msg_type == MSG_PING:

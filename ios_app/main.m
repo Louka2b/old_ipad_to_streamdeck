@@ -78,6 +78,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_AGY_ACTION       0x28
 #define MSG_SCREEN_CTRL      0x29
 #define MSG_SCREEN_TOUCH     0x2A
+#define MSG_SCREEN_KEY       0x2B
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -1052,6 +1053,8 @@ static UIImage *sharedColorWheelImage(int dim) {
     UIButton *_scrModeTrack;
     UIView *_scrModeThumb;
     UILabel *_scrModeLbl;
+    UIButton *_scrKbdBtn;
+    UITextField *_scrKeyField;
     BOOL _scrDirectMode;
     UILabel *_scrPrevTitleLbl;
     BOOL _isDraggingMixerSlider;
@@ -1988,6 +1991,28 @@ static void registerBundledFontsOnce(void) {
     }
     if (textField == _agyInputField) {
         [self onAgySendTap];
+        return NO;
+    }
+    if (textField == _scrKeyField) {
+        const char nl = '\n';
+        [self sendFrameType:MSG_SCREEN_KEY payload:&nl length:1];
+        return NO;
+    }
+    return YES;
+}
+
+- (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
+    if (textField == _scrKeyField) {
+        if ([string length] == 0 && range.length > 0) {
+            const char bs = '\b';
+            [self sendFrameType:MSG_SCREEN_KEY payload:&bs length:1];
+        } else if ([string length] > 0) {
+            NSData *d = [string dataUsingEncoding:NSUTF8StringEncoding];
+            if (d && [d length] > 0) {
+                [self sendFrameType:MSG_SCREEN_KEY payload:[d bytes] length:(uint32_t)[d length]];
+            }
+        }
+        textField.text = @" ";
         return NO;
     }
     return YES;
@@ -4835,14 +4860,56 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_scrPrevOverlay addSubview:hdr];
     [hdr release];
 
-    _scrPrevTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 8, 520, 30)];
+    _scrPrevTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 8, 430, 30)];
     _scrPrevTitleLbl.backgroundColor = hdr.backgroundColor;
     _scrPrevTitleLbl.opaque = YES;
-    _scrPrevTitleLbl.font = [UIFont boldSystemFontOfSize:15.0f];
+    _scrPrevTitleLbl.font = [UIFont boldSystemFontOfSize:14.0f];
     _scrPrevTitleLbl.textColor = [UIColor colorWithRed:0.86f green:0.90f blue:0.97f alpha:1.0f];
-    _scrPrevTitleLbl.text = @"Direct Touch  ·  Tap = Click  ·  Drag = Move  ·  2-Finger = Right Click";
+    _scrPrevTitleLbl.text = @"Direct Touch  ·  Tap = Click  ·  2-Finger = Right Click";
     [hdr addSubview:_scrPrevTitleLbl];
     [_scrPrevTitleLbl release];
+
+    _scrKbdBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _scrKbdBtn.frame = CGRectMake(w - 426, 7, 102, 32);
+    _scrKbdBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.17f blue:0.25f alpha:1.0f];
+    _scrKbdBtn.layer.cornerRadius = 16.0f;
+    _scrKbdBtn.layer.borderWidth = 1.0f;
+    _scrKbdBtn.layer.borderColor = [UIColor colorWithRed:0.25f green:0.32f blue:0.46f alpha:1.0f].CGColor;
+    _scrKbdBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [_scrKbdBtn setTitle:@"Keyboard" forState:UIControlStateNormal];
+    [_scrKbdBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_scrKbdBtn addTarget:self action:@selector(onToggleScreenKeyboard) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:_scrKbdBtn];
+
+    _scrKeyField = [[UITextField alloc] initWithFrame:CGRectMake(-200, 0, 100, 30)];
+    _scrKeyField.text = @" ";
+    _scrKeyField.autocorrectionType = UITextAutocorrectionTypeNo;
+    _scrKeyField.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    _scrKeyField.returnKeyType = UIReturnKeySend;
+    _scrKeyField.delegate = self;
+    UIView *accBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 40)];
+    accBar.backgroundColor = [UIColor colorWithRed:0.06f green:0.075f blue:0.11f alpha:1.0f];
+    accBar.opaque = YES;
+    NSArray *qLabels = [NSArray arrayWithObjects:@"Esc", @"Tab", @"Del", @"Enter", @"Hide", nil];
+    for (int qi = 0; qi < (int)[qLabels count]; qi++) {
+        UIButton *qb = [UIButton buttonWithType:UIButtonTypeCustom];
+        CGFloat qx = (qi == 4) ? (w - 94.0f) : (12.0f + qi * 86.0f);
+        qb.frame = CGRectMake(qx, 5, 78, 30);
+        qb.backgroundColor = (qi == 4)
+            ? [UIColor colorWithRed:0.55f green:0.16f blue:0.20f alpha:1.0f]
+            : [UIColor colorWithRed:0.14f green:0.18f blue:0.27f alpha:1.0f];
+        qb.layer.cornerRadius = 15.0f;
+        qb.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+        [qb setTitle:[qLabels objectAtIndex:qi] forState:UIControlStateNormal];
+        [qb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        qb.tag = qi;
+        [qb addTarget:self action:@selector(onScreenQuickKeyTap:) forControlEvents:UIControlEventTouchDown];
+        [accBar addSubview:qb];
+    }
+    _scrKeyField.inputAccessoryView = accBar;
+    [accBar release];
+    [_scrPrevOverlay addSubview:_scrKeyField];
+    [_scrKeyField release];
 
     _scrDirectMode = YES;
     _scrModeLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 310, 8, 118, 30)];
@@ -4939,8 +5006,36 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [self.view bringSubviewToFront:_scrPrevOverlay];
 }
 
+- (void)onToggleScreenKeyboard {
+    if (!_scrKeyField) return;
+    if ([_scrKeyField isFirstResponder]) {
+        [_scrKeyField resignFirstResponder];
+        _scrKbdBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.17f blue:0.25f alpha:1.0f];
+    } else {
+        _scrKeyField.text = @" ";
+        [_scrKeyField becomeFirstResponder];
+        _scrKbdBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.42f blue:0.85f alpha:1.0f];
+    }
+}
+
+- (void)onScreenQuickKeyTap:(UIButton *)sender {
+    if (sender.tag == 4) {
+        if (_scrKeyField) [_scrKeyField resignFirstResponder];
+        if (_scrKbdBtn) _scrKbdBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.17f blue:0.25f alpha:1.0f];
+        return;
+    }
+    char ch = 0;
+    if (sender.tag == 0) ch = '\x1b';
+    else if (sender.tag == 1) ch = '\t';
+    else if (sender.tag == 2) ch = '\x7f';
+    else if (sender.tag == 3) ch = '\n';
+    if (ch) [self sendFrameType:MSG_SCREEN_KEY payload:&ch length:1];
+}
+
 - (void)onCloseScreenPreview {
     _scrFrameBusy = 0;
+    if (_scrKeyField) [_scrKeyField resignFirstResponder];
+    if (_scrKbdBtn) _scrKbdBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.17f blue:0.25f alpha:1.0f];
     if (_scrPrevOverlay) _scrPrevOverlay.hidden = YES;
     _scrPrevIV.image = nil;
     [self sendFrameType:MSG_SCREEN_CTRL payload:NULL length:0];

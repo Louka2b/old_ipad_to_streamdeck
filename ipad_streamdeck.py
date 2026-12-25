@@ -2863,6 +2863,7 @@ _scr_target = ""  # "" = stopped (0% CPU), else monitor name ("DP-1", "DP-2", "H
 _scr_cached_mons = []
 _scr_uinput = None
 _scr_uinput_rel = None
+_scr_uinput_kbd = None
 _scr_uinput_lock = threading.Lock()
 
 
@@ -2907,6 +2908,148 @@ def _get_uinput_trackpad():
         except Exception as ex:
             print("[Screen-Trackpad] UInput error:", ex, flush=True)
             return None
+
+
+def _get_uinput_keyboard():
+    global _scr_uinput_kbd
+    if IS_WINDOWS:
+        return None
+    with _scr_uinput_lock:
+        if _scr_uinput_kbd is not None:
+            return _scr_uinput_kbd
+        try:
+            from evdev import UInput, ecodes as e
+            keys = [
+                e.KEY_ESC, e.KEY_1, e.KEY_2, e.KEY_3, e.KEY_4, e.KEY_5, e.KEY_6, e.KEY_7, e.KEY_8, e.KEY_9, e.KEY_0,
+                e.KEY_MINUS, e.KEY_EQUAL, e.KEY_BACKSPACE, e.KEY_TAB,
+                e.KEY_Q, e.KEY_W, e.KEY_E, e.KEY_R, e.KEY_T, e.KEY_Y, e.KEY_U, e.KEY_I, e.KEY_O, e.KEY_P,
+                e.KEY_LEFTBRACE, e.KEY_RIGHTBRACE, e.KEY_ENTER, e.KEY_LEFTCTRL,
+                e.KEY_A, e.KEY_S, e.KEY_D, e.KEY_F, e.KEY_G, e.KEY_H, e.KEY_J, e.KEY_K, e.KEY_L,
+                e.KEY_SEMICOLON, e.KEY_APOSTROPHE, e.KEY_GRAVE, e.KEY_LEFTSHIFT, e.KEY_BACKSLASH,
+                e.KEY_Z, e.KEY_X, e.KEY_C, e.KEY_V, e.KEY_B, e.KEY_N, e.KEY_M,
+                e.KEY_COMMA, e.KEY_DOT, e.KEY_SLASH, e.KEY_SPACE, e.KEY_DELETE,
+            ]
+            _scr_uinput_kbd = UInput({e.EV_KEY: keys}, name="iPad-StreamDeck-Keyboard")
+            return _scr_uinput_kbd
+        except Exception as ex:
+            print("[Screen-Key] UInput error:", ex, flush=True)
+            return None
+
+
+def _on_screen_key(text):
+    """Inject live keystrokes / text typed on the iPad Screen Preview keyboard into the PC."""
+    if not text:
+        return
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            for ch in text:
+                vk = None
+                if ch == "\b":
+                    vk = 0x08
+                elif ch in ("\n", "\r"):
+                    vk = 0x0D
+                elif ch == "\t":
+                    vk = 0x09
+                elif ch == "\x1b":
+                    vk = 0x1B
+                elif ch == "\x7f":
+                    vk = 0x2E
+                if vk is not None:
+                    u32.keybd_event(vk, 0, 0, 0)
+                    u32.keybd_event(vk, 0, 2, 0)
+                else:
+                    # SendInput Unicode char
+                    class KEYBDINPUT(ctypes.Structure):
+                        _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort), ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+                    class INPUT(ctypes.Structure):
+                        _fields_ = [("type", ctypes.c_ulong), ("ki", KEYBDINPUT)]
+                    code = ord(ch)
+                    inp_dn = INPUT(1, KEYBDINPUT(0, code, 0x0004, 0, None))
+                    inp_up = INPUT(1, KEYBDINPUT(0, code, 0x0006, 0, None))
+                    arr = (INPUT * 2)(inp_dn, inp_up)
+                    u32.SendInput(2, arr, ctypes.sizeof(INPUT))
+        except Exception:
+            pass
+        return
+
+    ui = _get_uinput_keyboard()
+    if ui is None:
+        return
+    try:
+        from evdev import ecodes as e
+        us_map = {
+            "a": (e.KEY_A, False), "b": (e.KEY_B, False), "c": (e.KEY_C, False), "d": (e.KEY_D, False),
+            "e": (e.KEY_E, False), "f": (e.KEY_F, False), "g": (e.KEY_G, False), "h": (e.KEY_H, False),
+            "i": (e.KEY_I, False), "j": (e.KEY_J, False), "k": (e.KEY_K, False), "l": (e.KEY_L, False),
+            "m": (e.KEY_M, False), "n": (e.KEY_N, False), "o": (e.KEY_O, False), "p": (e.KEY_P, False),
+            "q": (e.KEY_Q, False), "r": (e.KEY_R, False), "s": (e.KEY_S, False), "t": (e.KEY_T, False),
+            "u": (e.KEY_U, False), "v": (e.KEY_V, False), "w": (e.KEY_W, False), "x": (e.KEY_X, False),
+            "y": (e.KEY_Y, False), "z": (e.KEY_Z, False),
+            "0": (e.KEY_0, False), "1": (e.KEY_1, False), "2": (e.KEY_2, False), "3": (e.KEY_3, False),
+            "4": (e.KEY_4, False), "5": (e.KEY_5, False), "6": (e.KEY_6, False), "7": (e.KEY_7, False),
+            "8": (e.KEY_8, False), "9": (e.KEY_9, False),
+            " ": (e.KEY_SPACE, False), "-": (e.KEY_MINUS, False), "=": (e.KEY_EQUAL, False),
+            "[": (e.KEY_LEFTBRACE, False), "]": (e.KEY_RIGHTBRACE, False), "\\": (e.KEY_BACKSLASH, False),
+            ";": (e.KEY_SEMICOLON, False), "'": (e.KEY_APOSTROPHE, False), "`": (e.KEY_GRAVE, False),
+            ",": (e.KEY_COMMA, False), ".": (e.KEY_DOT, False), "/": (e.KEY_SLASH, False),
+            "!": (e.KEY_1, True), "@": (e.KEY_2, True), "#": (e.KEY_3, True), "$": (e.KEY_4, True),
+            "%": (e.KEY_5, True), "^": (e.KEY_6, True), "&": (e.KEY_7, True), "*": (e.KEY_8, True),
+            "(": (e.KEY_9, True), ")": (e.KEY_0, True), "_": (e.KEY_MINUS, True), "+": (e.KEY_EQUAL, True),
+            "{": (e.KEY_LEFTBRACE, True), "}": (e.KEY_RIGHTBRACE, True), "|": (e.KEY_BACKSLASH, True),
+            ":": (e.KEY_SEMICOLON, True), '"': (e.KEY_APOSTROPHE, True), "~": (e.KEY_GRAVE, True),
+            "<": (e.KEY_COMMA, True), ">": (e.KEY_DOT, True), "?": (e.KEY_SLASH, True),
+        }
+        special = {
+            "\b": e.KEY_BACKSPACE,
+            "\n": e.KEY_ENTER,
+            "\r": e.KEY_ENTER,
+            "\t": e.KEY_TAB,
+            "\x1b": e.KEY_ESC,
+            "\x7f": e.KEY_DELETE,
+        }
+
+        def _tap(kc, shift=False):
+            with _scr_uinput_lock:
+                if shift:
+                    ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 1)
+                    ui.syn()
+                ui.write(e.EV_KEY, kc, 1)
+                ui.syn()
+                ui.write(e.EV_KEY, kc, 0)
+                ui.syn()
+                if shift:
+                    ui.write(e.EV_KEY, e.KEY_LEFTSHIFT, 0)
+                    ui.syn()
+
+        for ch in text:
+            if ch in special:
+                _tap(special[ch], False)
+            elif ch in us_map:
+                kc, sh = us_map[ch]
+                _tap(kc, sh)
+            elif "A" <= ch <= "Z":
+                kc, _ = us_map[ch.lower()]
+                _tap(kc, True)
+            else:
+                # Non-ASCII / accented UTF-8 (é, è, à, ç, €...) -> wl-copy + Ctrl+V
+                if shutil.which("wl-copy"):
+                    try:
+                        subprocess.run(["wl-copy", "--", ch], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+                        with _scr_uinput_lock:
+                            ui.write(e.EV_KEY, e.KEY_LEFTCTRL, 1)
+                            ui.syn()
+                            ui.write(e.EV_KEY, e.KEY_V, 1)
+                            ui.syn()
+                            ui.write(e.EV_KEY, e.KEY_V, 0)
+                            ui.syn()
+                            ui.write(e.EV_KEY, e.KEY_LEFTCTRL, 0)
+                            ui.syn()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
 
 
 def _on_screen_touch(kind, nx, ny):
@@ -4166,6 +4309,7 @@ def _init_usb_bridge():
         "on_agy_action": handle_agy_session_action,
         "on_screen_ctrl": _set_screen_preview,
         "on_screen_touch": _on_screen_touch,
+        "on_screen_key": _on_screen_key,
     })
     USB_BRIDGE.start()
 
