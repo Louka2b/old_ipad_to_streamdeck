@@ -267,36 +267,44 @@ class OpenDeckBridge:
             return "#F87171"
 
         def _bar(y, lbl, pct):
-            w_bar = 0 if pct is None else max(3, int(round(82.0 * max(0, min(100, pct)) / 100.0)))
+            fill_w = 0 if pct is None else max(4, int(round(68.0 * max(0, min(100, pct)) / 100.0)))
             ptxt = "--" if pct is None else f"{int(pct)}%"
             c = _col(pct)
             return (
-                f'<text x="12" y="{y + 10}" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="700">{lbl}</text>'
-                f'<rect x="34" y="{y + 2}" width="66" height="9" rx="4" fill="#1E2433"/>'
-                f'<rect x="34" y="{y + 2}" width="{int(w_bar * 66 / 82)}" height="9" rx="4" fill="{c}"/>'
-                f'<text x="134" y="{y + 10}" text-anchor="end" fill="#F1F5F9" font-family="sans-serif" font-size="11" font-weight="700">{ptxt}</text>'
+                f'<text x="12" y="{y + 9}" fill="#7C8BA1" font-family="sans-serif" font-size="10" font-weight="700">{lbl}</text>'
+                f'<rect x="31" y="{y + 1}" width="68" height="8" rx="4" fill="#182030"/>'
+                f'<rect x="31" y="{y + 1}" width="{fill_w}" height="8" rx="4" fill="{c}"/>'
+                f'<text x="133" y="{y + 9}" text-anchor="end" fill="#F8FAFC" font-family="sans-serif" font-size="10.5" font-weight="800">{ptxt}</text>'
             )
 
         if err_txt:
             svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
-                '<rect width="144" height="144" rx="18" fill="#0A0B0E"/>'
-                '<text x="72" y="42" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="12" font-weight="800">ANTIGRAVITY</text>'
-                f'<text x="72" y="84" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="13" font-weight="600">{err_txt}</text>'
+                '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+                '<stop offset="0%" stop-color="#111623"/><stop offset="100%" stop-color="#090B10"/></linearGradient></defs>'
+                '<rect width="144" height="144" rx="20" fill="url(#bg)"/>'
+                '<rect x="1.5" y="1.5" width="141" height="141" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>'
+                '<text x="72" y="46" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="11" font-weight="800">ANTIGRAVITY</text>'
+                f'<text x="72" y="86" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="12" font-weight="600">{err_txt}</text>'
                 '</svg>'
             )
         else:
             svg = (
                 '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
-                '<rect width="144" height="144" rx="18" fill="#0A0B0E"/>'
-                '<text x="72" y="21" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="11" font-weight="800" letter-spacing="1">ANTIGRAVITY</text>'
-                '<text x="12" y="41" fill="#E2E8F0" font-family="sans-serif" font-size="11" font-weight="800">GEMINI</text>'
-                + _bar(47, "5h", g5)
+                '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+                '<stop offset="0%" stop-color="#121827"/><stop offset="100%" stop-color="#080A0F"/></linearGradient></defs>'
+                '<rect width="144" height="144" rx="20" fill="url(#bg)"/>'
+                '<rect x="1.5" y="1.5" width="141" height="141" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>'
+                '<path d="M22 12 L24 17 L29 19 L24 21 L22 26 L20 21 L15 19 L20 17 Z" fill="#38BDF8"/>'
+                '<text x="35" y="23" fill="#E2E8F0" font-family="sans-serif" font-size="10.5" font-weight="800" letter-spacing="0.8">QUOTAS</text>'
+                '<rect x="8" y="31" width="128" height="48" rx="10" fill="#0D121D" stroke="#1A2233" stroke-width="1"/>'
+                '<text x="14" y="44" fill="#38BDF8" font-family="sans-serif" font-size="9.5" font-weight="800" letter-spacing="0.6">GEMINI</text>'
+                + _bar(48, "5h", g5)
                 + _bar(64, "7d", gw)
-                + '<line x1="12" y1="84" x2="132" y2="84" stroke="#1E2433" stroke-width="1"/>'
-                + '<text x="12" y="99" fill="#E2E8F0" font-family="sans-serif" font-size="11" font-weight="800">CLAUDE / GPT</text>'
-                + _bar(105, "5h", c5)
-                + _bar(122, "7d", cw)
+                + '<rect x="8" y="85" width="128" height="48" rx="10" fill="#0D121D" stroke="#1A2233" stroke-width="1"/>'
+                '<text x="14" y="98" fill="#A78BFA" font-family="sans-serif" font-size="9.5" font-weight="800" letter-spacing="0.6">CLAUDE / GPT</text>'
+                + _bar(102, "5h", c5)
+                + _bar(118, "7d", cw)
                 + '</svg>'
             )
         return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
@@ -351,15 +359,22 @@ class OpenDeckBridge:
                 self._agy_fetching = False
 
     def _render_agysess_svg(self, active_cnt, total_cnt):
-        col = "#34D399" if active_cnt > 0 else "#94A3B8"
+        col = "#34D399" if active_cnt > 0 else "#64748B"
+        ring = "#10B981" if active_cnt > 0 else "#334155"
+        pill_bg = "#0C2D22" if active_cnt > 0 else "#151B28"
         sub = f"{active_cnt} ACTIVE" if active_cnt > 0 else "IDLE"
         svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
-            '<rect width="144" height="144" rx="18" fill="#0A0B0E"/>'
-            '<text x="72" y="26" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="11" font-weight="800" letter-spacing="1">AGY SESSIONS</text>'
-            f'<text x="72" y="84" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="44" font-weight="800">{active_cnt}</text>'
-            f'<text x="72" y="109" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="12" font-weight="800">{sub}</text>'
-            f'<text x="72" y="128" text-anchor="middle" fill="#64748B" font-family="sans-serif" font-size="10" font-weight="600">{total_cnt} total</text>'
+            '<defs><linearGradient id="sbg" x1="0" y1="0" x2="1" y2="1">'
+            '<stop offset="0%" stop-color="#121827"/><stop offset="100%" stop-color="#080A0F"/></linearGradient></defs>'
+            '<rect width="144" height="144" rx="20" fill="url(#sbg)"/>'
+            '<rect x="1.5" y="1.5" width="141" height="141" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>'
+            '<path d="M22 14 L24 19 L29 21 L24 23 L22 28 L20 23 L15 21 L20 19 Z" fill="#38BDF8"/>'
+            '<text x="34" y="25" fill="#E2E8F0" font-family="sans-serif" font-size="10.5" font-weight="800" letter-spacing="0.8">SESSIONS</text>'
+            f'<circle cx="72" cy="70" r="30" fill="#0D121D" stroke="{ring}" stroke-width="3"/>'
+            f'<text x="72" y="81" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="34" font-weight="800">{active_cnt}</text>'
+            f'<rect x="26" y="109" width="92" height="22" rx="11" fill="{pill_bg}" stroke="{ring}" stroke-width="1"/>'
+            f'<text x="72" y="124" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="10.5" font-weight="800">{sub} · {total_cnt}</text>'
             '</svg>'
         )
         return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
