@@ -74,6 +74,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_KILL_PROC        0x25
 #define MSG_AGY_SELECT       0x26
 #define MSG_AGY_SEND         0x27
+#define MSG_AGY_ACTION       0x28
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -786,7 +787,7 @@ static UIImage *sharedColorWheelImage(int dim) {
 }
 @end
 
-@interface DeckViewController : UIViewController <UITextFieldDelegate> {
+@interface DeckViewController : UIViewController <UITextFieldDelegate, UIActionSheetDelegate> {
     UIView *_topHeader;
     UIView *_battFill;
     UILabel *_battLabel;
@@ -888,6 +889,8 @@ static UIImage *sharedColorWheelImage(int dim) {
     UILabel *_agyLogHdr;
     NSArray *_agySessions;
     NSString *_agySelectedId;
+    NSString *_agyMenuConvId;
+    BOOL _agyMenuIsPinned;
     uint64_t _agyLastHtmlHash;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
@@ -4272,6 +4275,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         NSString *status = [s objectForKey:@"status"] ?: @"idle";
         NSString *mod = [s objectForKey:@"modified"] ?: @"";
         BOOL isAct = [status isEqualToString:@"active"];
+        BOOL isPin = [[s objectForKey:@"pinned"] boolValue];
         BOOL isSel = (_agySelectedId && [sid isEqualToString:_agySelectedId]);
         UIColor *rbg = isSel ? selBg : ((i % 2 == 0) ? rowA : rowB);
 
@@ -4281,6 +4285,11 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         row.opaque = YES;
         row.tag = i;
         [row addTarget:self action:@selector(onTapAgySession:) forControlEvents:UIControlEventTouchUpInside];
+
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onLongPressAgySession:)];
+        lp.minimumPressDuration = 0.45;
+        [row addGestureRecognizer:lp];
+        [lp release];
 
         UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(10, 14, 10, 10)];
         dot.backgroundColor = isAct
@@ -4295,8 +4304,8 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         tl.backgroundColor = rbg;
         tl.opaque = YES;
         tl.font = [UIFont boldSystemFontOfSize:14.0f];
-        tl.textColor = [UIColor whiteColor];
-        tl.text = title;
+        tl.textColor = isPin ? [UIColor colorWithRed:0.98f green:0.82f blue:0.32f alpha:1.0f] : [UIColor whiteColor];
+        tl.text = isPin ? [NSString stringWithFormat:@"★ %@", title] : title;
         tl.userInteractionEnabled = NO;
         [row addSubview:tl];
         [tl release];
@@ -4316,6 +4325,47 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         [_agySessScroll addSubview:row];
     }
     _agySessScroll.contentSize = CGSizeMake(sw, MAX(n * rowH, _agySessScroll.bounds.size.height));
+}
+
+- (void)onLongPressAgySession:(UILongPressGestureRecognizer *)gr {
+    if (gr.state != UIGestureRecognizerStateBegan) return;
+    NSInteger idx = gr.view.tag;
+    if (![_agySessions isKindOfClass:[NSArray class]] || idx < 0 || idx >= (NSInteger)[_agySessions count]) return;
+    NSDictionary *s = [_agySessions objectAtIndex:idx];
+    NSString *sid = [s objectForKey:@"id"];
+    if (![sid isKindOfClass:[NSString class]] || [sid length] == 0) return;
+    [_agyMenuConvId release];
+    _agyMenuConvId = [sid retain];
+    _agyMenuIsPinned = [[s objectForKey:@"pinned"] boolValue];
+    NSString *title = [s objectForKey:@"title"] ?: @"Conversation";
+    NSString *pinTitle = _agyMenuIsPinned ? @"Unpin" : @"Pin to Top";
+    UIActionSheet *sheet = [[UIActionSheet alloc] initWithTitle:title
+                                                       delegate:self
+                                              cancelButtonTitle:@"Cancel"
+                                         destructiveButtonTitle:@"Delete Conversation"
+                                              otherButtonTitles:pinTitle, nil];
+    sheet.actionSheetStyle = UIActionSheetStyleBlackTranslucent;
+    [sheet showFromRect:gr.view.bounds inView:gr.view animated:YES];
+    [sheet release];
+}
+
+- (void)actionSheet:(UIActionSheet *)actionSheet clickedButtonAtIndex:(NSInteger)buttonIndex {
+    if (!_agyMenuConvId || [_agyMenuConvId length] == 0) return;
+    NSString *act = nil;
+    if (buttonIndex == actionSheet.destructiveButtonIndex) {
+        act = @"delete";
+    } else if (buttonIndex == actionSheet.firstOtherButtonIndex) {
+        act = _agyMenuIsPinned ? @"unpin" : @"pin";
+    }
+    if (act) {
+        NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:_agyMenuConvId, @"id", act, @"action", nil];
+        NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        if (jd && [jd length] > 0) {
+            [self sendFrameType:MSG_AGY_ACTION payload:[jd bytes] length:(uint32_t)[jd length]];
+        }
+    }
+    [_agyMenuConvId release];
+    _agyMenuConvId = nil;
 }
 
 - (void)onTapAgySession:(UIButton *)sender {

@@ -90,6 +90,7 @@ MSG_MON_SELECT = 0x24
 MSG_KILL_PROC = 0x25
 MSG_AGY_SELECT = 0x26
 MSG_AGY_SEND = 0x27
+MSG_AGY_ACTION = 0x28
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -584,6 +585,27 @@ class USBDeckBridge:
                             txt = (obj.get("text") or "").strip()
                             if txt:
                                 self.cb["on_agy_send"](cid, txt)
+                        except Exception:
+                            pass
+                elif msg_type == MSG_AGY_ACTION and len(payload) > 0:
+                    if "on_agy_action" in self.cb:
+                        try:
+                            obj = json.loads(payload.decode("utf-8", "ignore"))
+                            cid = (obj.get("id") or "").strip()
+                            act = (obj.get("action") or "").strip()
+                            if cid and act:
+                                def _do_act(c=cid, a=act):
+                                    try:
+                                        self.cb["on_agy_action"](c, a)
+                                        if self.connected and "get_agy_sessions" in self.cb:
+                                            sel = "AUTO" if a == "delete" else (self.agy_viewing_id or "AUTO")
+                                            d = self.cb["get_agy_sessions"](sel)
+                                            if d:
+                                                self.agy_viewing_id = d.get("selected") or ""
+                                                self.push_agy_sessions(d)
+                                    except Exception:
+                                        pass
+                                threading.Thread(target=_do_act, daemon=True).start()
                         except Exception:
                             pass
                 elif msg_type == MSG_PING:

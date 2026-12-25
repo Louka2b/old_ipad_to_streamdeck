@@ -1743,8 +1743,62 @@ def send_agy_message(conv_id, text):
     threading.Thread(target=_run, daemon=True).start()
 
 
+def _agy_pins_path():
+    base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ipad-streamdeck") if IS_WINDOWS else os.path.expanduser("~/.config/ipad-streamdeck")
+    return os.path.join(base, "agy_pinned.json")
+
+
+def _load_agy_pins():
+    try:
+        with open(_agy_pins_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return set(data) if isinstance(data, list) else set()
+    except Exception:
+        return set()
+
+
+def _save_agy_pins(pins_set):
+    try:
+        p = _agy_pins_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(sorted(pins_set), f)
+    except Exception:
+        pass
+
+
+def handle_agy_session_action(conv_id, action):
+    """Pin, unpin, or delete a local Antigravity conversation."""
+    if not conv_id or "/" in conv_id or "\\" in conv_id or ".." in conv_id:
+        return
+    if action in ("pin", "unpin"):
+        pins = _load_agy_pins()
+        if action == "pin":
+            pins.add(conv_id)
+        else:
+            pins.discard(conv_id)
+        _save_agy_pins(pins)
+    elif action == "delete":
+        pins = _load_agy_pins()
+        if conv_id in pins:
+            pins.discard(conv_id)
+            _save_agy_pins(pins)
+        agy_bin = _find_agy_bin()
+        if agy_bin:
+            try:
+                subprocess.run(
+                    [agy_bin, "conversations", "clean", "--yes", conv_id],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+            except Exception:
+                pass
+
+
 def get_agy_sessions_payload(selected_id="AUTO"):
     agy_bin = _find_agy_bin()
+    pins = _load_agy_pins()
     sessions = []
     if agy_bin:
         try:
@@ -1759,18 +1813,21 @@ def get_agy_sessions_payload(selected_id="AUTO"):
                     line.strip(),
                 )
                 if m:
+                    cid = m.group(1)
                     sessions.append({
-                        "id": m.group(1),
+                        "id": cid,
                         "size": m.group(2),
                         "modified": m.group(3),
                         "status": m.group(4),
+                        "pinned": (cid in pins),
                         "title": (m.group(5).strip() or "(untitled)")[:48],
                     })
         except Exception:
             pass
-    active_list = [s for s in sessions if s["status"] == "active"]
-    idle_list = sorted([s for s in sessions if s["status"] != "active"], key=lambda s: s["modified"], reverse=True)
-    sessions = (active_list + idle_list)[:18]
+    pinned_list = sorted([s for s in sessions if s["pinned"]], key=lambda s: (0 if s["status"] == "active" else 1, s["modified"]), reverse=False)
+    active_list = [s for s in sessions if (not s["pinned"]) and s["status"] == "active"]
+    idle_list = sorted([s for s in sessions if (not s["pinned"]) and s["status"] != "active"], key=lambda s: s["modified"], reverse=True)
+    sessions = (pinned_list + active_list + idle_list)[:20]
 
     sel = selected_id if (selected_id and selected_id != "AUTO" and any(s["id"] == selected_id for s in sessions)) else (sessions[0]["id"] if sessions else "")
     html_doc = _read_agy_transcript_html(sel) if sel else _wrap_agy_html('<div class="empty">No local Antigravity sessions found.</div>')
@@ -3108,6 +3165,7 @@ def _init_usb_bridge():
         "on_kill_proc": kill_process_by_pid,
         "get_agy_sessions": get_agy_sessions_payload,
         "on_agy_send": send_agy_message,
+        "on_agy_action": handle_agy_session_action,
     })
     USB_BRIDGE.start()
 
