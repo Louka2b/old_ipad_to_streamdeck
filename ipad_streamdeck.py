@@ -450,7 +450,7 @@ def decode_image_for_ios5(data_uri):
             elif im.mode != "RGB":
                 im = im.convert("RGB")
             buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=84, optimize=False)
+            im.save(buf, format="JPEG", quality=92, subsampling=0, optimize=False)
             jpg = buf.getvalue()
             if len(jpg) < len(raw) or "webp" in header:
                 res = (jpg, "image/jpeg")
@@ -1649,7 +1649,10 @@ def _wrap_agy_html(body_html):
         '.tgroup{background:#0d121d;border:1px solid #1b2538;border-radius:12px;margin-bottom:11px;overflow:hidden;max-width:100%;}'
         '.thead{padding:9px 13px;color:#7dd3fc;font-size:12.5px;font-weight:700;cursor:pointer;'
         '-webkit-tap-highlight-color:rgba(56,189,248,0.18);display:block;}'
-        '.thead .arr{display:inline-block;width:15px;color:#38bdf8;}'
+        '.thead .arr{display:inline-block;width:0;height:0;margin-right:8px;vertical-align:middle;'
+        'border-top:4px solid transparent;border-bottom:4px solid transparent;border-left:6px solid #38bdf8;}'
+        '.tgroup.open .thead .arr{border-left:4px solid transparent;border-right:4px solid transparent;'
+        'border-top:6px solid #38bdf8;border-bottom:0;}'
         '.tbody{display:none;border-top:1px solid #182132;padding:8px 13px;background:#080b12;}'
         '.tgroup.open .tbody{display:block;}'
         '.trow{font-family:Menlo,Courier,monospace;font-size:11.5px;color:#cbd5e1;padding:4px 0;'
@@ -1672,9 +1675,8 @@ def _wrap_agy_html(body_html):
         + body_html +
         '<script>'
         'function tg(el){'
-        'var p=el.parentNode;var arr=el.getElementsByTagName("span")[0];'
-        'if(p.className.indexOf("open")>=0){p.className="tgroup";if(arr)arr.innerHTML="&#9656;";}'
-        'else{p.className="tgroup open";if(arr)arr.innerHTML="&#9662;";}'
+        'var p=el.parentNode;'
+        'p.className=(p.className.indexOf("open")>=0)?"tgroup":"tgroup open";'
         '}'
         'window.scrollTo(0,document.body.scrollHeight);'
         '</script></body></html>'
@@ -1731,10 +1733,10 @@ def _read_agy_transcript_html(conv_id):
             if not pending_tools:
                 return
             cnt = len(pending_tools)
-            lbl = f"{cnt} command" + ("s" if cnt != 1 else "") + " / tool" + ("s" if cnt != 1 else "") + " (tap to expand)"
+            lbl = f"Tools · {cnt} step" + ("s" if cnt != 1 else "")
             blocks.append(
                 '<div class="tgroup">'
-                '<div class="thead" onclick="tg(this)"><span class="arr">&#9656;</span>⚙ ' + lbl + '</div>'
+                '<div class="thead" onclick="tg(this)"><span class="arr"></span>' + lbl + '</div>'
                 '<div class="tbody">' + "".join(pending_tools) + '</div>'
                 '</div>'
             )
@@ -1794,6 +1796,7 @@ def send_agy_message(conv_id, text):
             print(f"[AGY-Send] running: {cmd[:4]} ...", flush=True)
             proc = subprocess.Popen(
                 cmd,
+                stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 cwd=BASE_DIR,
@@ -2170,7 +2173,7 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
             pass
 
     def log_message(self, format, *args):
-        path = args[0] if args else ""
+        path = str(args[0]) if args else ""
         if "/api/state" in path or "/api/opendeck/poll" in path or "/api/opendeck/status" in path or "/api/opendeck/img/" in path:
             return
         sys.stdout.write("[iPad-Deck] %s - %s\n" % (self.address_string(), format % args))

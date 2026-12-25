@@ -4264,46 +4264,46 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [hdrSep release];
 
     _agyCollapseBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    _agyCollapseBtn.frame = CGRectMake(16, 12, 38, 34);
-    _agyCollapseBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.15f blue:0.23f alpha:1.0f];
-    _agyCollapseBtn.layer.cornerRadius = 10.0f;
+    _agyCollapseBtn.frame = CGRectMake(16, 12, 74, 34);
+    _agyCollapseBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.14f blue:0.20f alpha:1.0f];
+    _agyCollapseBtn.layer.cornerRadius = 17.0f;
     _agyCollapseBtn.layer.borderWidth = 1.0f;
-    _agyCollapseBtn.layer.borderColor = [UIColor colorWithRed:0.20f green:0.27f blue:0.39f alpha:1.0f].CGColor;
-    _agyCollapseBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
-    [_agyCollapseBtn setTitle:@"◀" forState:UIControlStateNormal];
-    [_agyCollapseBtn setTitleColor:[UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f] forState:UIControlStateNormal];
+    _agyCollapseBtn.layer.borderColor = [UIColor colorWithRed:0.20f green:0.25f blue:0.35f alpha:1.0f].CGColor;
+    _agyCollapseBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+    [_agyCollapseBtn setTitle:@"Hide" forState:UIControlStateNormal];
+    [_agyCollapseBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.84f blue:0.94f alpha:1.0f] forState:UIControlStateNormal];
     [_agyCollapseBtn addTarget:self action:@selector(onToggleAgySidebar) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:_agyCollapseBtn];
 
-    UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(64, 13, 420, 32)];
+    UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(102, 13, 360, 32)];
     tl.backgroundColor = hdr.backgroundColor;
     tl.opaque = YES;
     tl.font = [UIFont boldSystemFontOfSize:20.0f];
-    tl.textColor = [UIColor colorWithRed:0.92f green:0.95f blue:1.0f alpha:1.0f];
-    tl.text = @"✦  Antigravity";
+    tl.textColor = [UIColor colorWithRed:0.94f green:0.96f blue:1.0f alpha:1.0f];
+    tl.text = @"Antigravity";
     [hdr addSubview:tl];
     [tl release];
 
     UIButton *newBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     newBtn.frame = CGRectMake(w - 416, 12, 88, 34);
-    newBtn.backgroundColor = [UIColor colorWithRed:0.10f green:0.46f blue:0.32f alpha:1.0f];
+    newBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.44f blue:0.30f alpha:1.0f];
     newBtn.layer.cornerRadius = 17.0f;
     newBtn.layer.borderWidth = 1.0f;
-    newBtn.layer.borderColor = [UIColor colorWithRed:0.20f green:0.83f blue:0.60f alpha:0.65f].CGColor;
+    newBtn.layer.borderColor = [UIColor colorWithRed:0.20f green:0.80f blue:0.56f alpha:0.55f].CGColor;
     newBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
-    [newBtn setTitle:@"+ New" forState:UIControlStateNormal];
+    [newBtn setTitle:@"New" forState:UIControlStateNormal];
     [newBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     [newBtn addTarget:self action:@selector(onNewAgySessionTap) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:newBtn];
 
     _agyStopBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     _agyStopBtn.frame = CGRectMake(w - 318, 12, 86, 34);
-    _agyStopBtn.backgroundColor = [UIColor colorWithRed:0.58f green:0.13f blue:0.17f alpha:1.0f];
+    _agyStopBtn.backgroundColor = [UIColor colorWithRed:0.58f green:0.14f blue:0.18f alpha:1.0f];
     _agyStopBtn.layer.cornerRadius = 17.0f;
     _agyStopBtn.layer.borderWidth = 1.0f;
-    _agyStopBtn.layer.borderColor = [UIColor colorWithRed:0.92f green:0.34f blue:0.38f alpha:0.65f].CGColor;
+    _agyStopBtn.layer.borderColor = [UIColor colorWithRed:0.92f green:0.34f blue:0.38f alpha:0.55f].CGColor;
     _agyStopBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
-    [_agyStopBtn setTitle:@"■ Stop" forState:UIControlStateNormal];
+    [_agyStopBtn setTitle:@"Stop" forState:UIControlStateNormal];
     [_agyStopBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     _agyStopBtn.hidden = YES;
     [_agyStopBtn addTarget:self action:@selector(onStopAgySessionTap) forControlEvents:UIControlEventTouchDown];
@@ -4311,12 +4311,12 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 
     UIButton *refBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     refBtn.frame = CGRectMake(w - 222, 12, 94, 34);
-    refBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.32f blue:0.62f alpha:1.0f];
+    refBtn.backgroundColor = [UIColor colorWithRed:0.12f green:0.32f blue:0.62f alpha:1.0f];
     refBtn.layer.cornerRadius = 17.0f;
     refBtn.layer.borderWidth = 1.0f;
-    refBtn.layer.borderColor = [UIColor colorWithRed:0.24f green:0.58f blue:0.94f alpha:0.65f].CGColor;
+    refBtn.layer.borderColor = [UIColor colorWithRed:0.24f green:0.58f blue:0.94f alpha:0.55f].CGColor;
     refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
-    [refBtn setTitle:@"↻ Sync" forState:UIControlStateNormal];
+    [refBtn setTitle:@"Refresh" forState:UIControlStateNormal];
     [refBtn addTarget:self action:@selector(onRefreshAgySessions) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:refBtn];
 
@@ -4359,11 +4359,17 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agySlimRailBtn.layer.cornerRadius = 12.0f;
     _agySlimRailBtn.layer.borderWidth = 1.0f;
     _agySlimRailBtn.layer.borderColor = [UIColor colorWithRed:0.18f green:0.24f blue:0.35f alpha:1.0f].CGColor;
-    _agySlimRailBtn.titleLabel.font = [UIFont boldSystemFontOfSize:18.0f];
-    [_agySlimRailBtn setTitle:@"▶" forState:UIControlStateNormal];
-    [_agySlimRailBtn setTitleColor:[UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f] forState:UIControlStateNormal];
     _agySlimRailBtn.hidden = YES;
     [_agySlimRailBtn addTarget:self action:@selector(onToggleAgySidebar) forControlEvents:UIControlEventTouchDown];
+    // Clean minimal 3-bar handle drawn with native UIViews (no emoji!)
+    for (int li = 0; li < 3; li++) {
+        UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(12, floorf(ph * 0.5f) - 10 + li * 8, 16, 2.5f)];
+        bar.backgroundColor = [UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f];
+        bar.layer.cornerRadius = 1.2f;
+        bar.userInteractionEnabled = NO;
+        [_agySlimRailBtn addSubview:bar];
+        [bar release];
+    }
     [_agyOverlay addSubview:_agySlimRailBtn];
 
     _agyRightCard = [[UIView alloc] initWithFrame:CGRectMake(rightX, py, rightW, ph)];
@@ -4452,7 +4458,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 
     _agyLeftCard.hidden = _agySidebarCollapsed;
     _agySlimRailBtn.hidden = !_agySidebarCollapsed;
-    [_agyCollapseBtn setTitle:(_agySidebarCollapsed ? @"▶" : @"◀") forState:UIControlStateNormal];
+    [_agyCollapseBtn setTitle:(_agySidebarCollapsed ? @"List" : @"Hide") forState:UIControlStateNormal];
 
     [UIView animateWithDuration:0.18 animations:^{
         _agyRightCard.frame = CGRectMake(rightX, py, rightW, ph);
@@ -4546,15 +4552,28 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         [row addSubview:dot];
         [dot release];
 
-        UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(26, 7, sw - 34, 22)];
+        UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(26, 7, sw - (isPin ? 72 : 34), 22)];
         tl.backgroundColor = rbg;
         tl.opaque = YES;
         tl.font = [UIFont boldSystemFontOfSize:14.0f];
-        tl.textColor = isPin ? [UIColor colorWithRed:0.98f green:0.82f blue:0.32f alpha:1.0f] : [UIColor whiteColor];
-        tl.text = isPin ? [NSString stringWithFormat:@"★ %@", title] : title;
+        tl.textColor = [UIColor whiteColor];
+        tl.text = title;
         tl.userInteractionEnabled = NO;
         [row addSubview:tl];
         [tl release];
+
+        if (isPin) {
+            UILabel *pb = [[UILabel alloc] initWithFrame:CGRectMake(sw - 42, 9, 34, 18)];
+            pb.backgroundColor = [UIColor colorWithRed:0.28f green:0.22f blue:0.08f alpha:1.0f];
+            pb.opaque = YES;
+            pb.textAlignment = NSTextAlignmentCenter;
+            pb.font = [UIFont boldSystemFontOfSize:10.0f];
+            pb.textColor = [UIColor colorWithRed:0.98f green:0.80f blue:0.28f alpha:1.0f];
+            pb.text = @"PIN";
+            pb.userInteractionEnabled = NO;
+            [row addSubview:pb];
+            [pb release];
+        }
 
         UILabel *sl = [[UILabel alloc] initWithFrame:CGRectMake(26, 32, sw - 34, 18)];
         sl.backgroundColor = rbg;
@@ -4583,7 +4602,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     if (ww < 300) ww = 620;
     NSString *html = [NSString stringWithFormat:
         @"<html><body style='width:%dpx;max-width:%dpx;overflow-x:hidden;background:#090c12;color:#8fa0b8;font-family:-apple-system,sans-serif;text-align:center;margin:60px 0 0;padding:0 20px;box-sizing:border-box;'>"
-        @"<div style='font-size:17px;color:#e6edf8;font-weight:700;margin-bottom:8px;'>✦ New Antigravity Session</div>"
+        @"<div style='font-size:17px;color:#e6edf8;font-weight:700;margin-bottom:8px;'>New Antigravity Session</div>"
         @"<div>Type your prompt below and tap Send to start a new conversation.</div></body></html>", ww, ww];
     [_agyWebView loadHTMLString:html baseURL:nil];
     [self rebuildAgySessionsUI];

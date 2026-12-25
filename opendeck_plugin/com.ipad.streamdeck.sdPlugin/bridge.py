@@ -266,45 +266,39 @@ class OpenDeckBridge:
                 return "#FBBF24"
             return "#F87171"
 
-        def _bar(y, lbl, pct):
-            fill_w = 0 if pct is None else max(4, int(round(68.0 * max(0, min(100, pct)) / 100.0)))
-            ptxt = "--" if pct is None else f"{int(pct)}%"
-            c = _col(pct)
+        def _row(y, tag, tag_col, p5, pw):
+            w5 = 0 if p5 is None else max(10, int(round(140.0 * max(0, min(100, p5)) / 100.0)))
+            ww = 0 if pw is None else max(10, int(round(140.0 * max(0, min(100, pw)) / 100.0)))
+            t5 = "--" if p5 is None else f"{int(p5)}%"
+            tw = "--" if pw is None else f"{int(pw)}%"
             return (
-                f'<text x="12" y="{y + 9}" fill="#7C8BA1" font-family="sans-serif" font-size="10" font-weight="700">{lbl}</text>'
-                f'<rect x="31" y="{y + 1}" width="68" height="8" rx="4" fill="#182030"/>'
-                f'<rect x="31" y="{y + 1}" width="{fill_w}" height="8" rx="4" fill="{c}"/>'
-                f'<text x="133" y="{y + 9}" text-anchor="end" fill="#F8FAFC" font-family="sans-serif" font-size="10.5" font-weight="800">{ptxt}</text>'
+                f'<rect x="16" y="{y}" width="256" height="106" rx="22" fill="#121722"/>'
+                f'<text x="32" y="{y + 30}" fill="{tag_col}" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="700">{tag}</text>'
+                f'<text x="32" y="{y + 62}" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">5h</text>'
+                f'<rect x="66" y="{y + 48}" width="140" height="14" rx="7" fill="#1E2638"/>'
+                f'<rect x="66" y="{y + 48}" width="{w5}" height="14" rx="7" fill="{_col(p5)}"/>'
+                f'<text x="258" y="{y + 62}" text-anchor="end" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700">{t5}</text>'
+                f'<text x="32" y="{y + 92}" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">7d</text>'
+                f'<rect x="66" y="{y + 78}" width="140" height="14" rx="7" fill="#1E2638"/>'
+                f'<rect x="66" y="{y + 78}" width="{ww}" height="14" rx="7" fill="{_col(pw)}"/>'
+                f'<text x="258" y="{y + 92}" text-anchor="end" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700">{tw}</text>'
             )
 
         if err_txt:
             svg = (
-                '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
-                '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
-                '<stop offset="0%" stop-color="#111623"/><stop offset="100%" stop-color="#090B10"/></linearGradient></defs>'
-                '<rect width="144" height="144" rx="20" fill="url(#bg)"/>'
-                '<rect x="1.5" y="1.5" width="141" height="141" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>'
-                '<text x="72" y="46" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="11" font-weight="800">ANTIGRAVITY</text>'
-                f'<text x="72" y="86" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="12" font-weight="600">{err_txt}</text>'
+                '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+                '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+                '<text x="144" y="110" text-anchor="middle" fill="#38BDF8" font-family="DejaVu Sans,sans-serif" font-size="24" font-weight="700">QUOTAS</text>'
+                f'<text x="144" y="170" text-anchor="middle" fill="#94A3B8" font-family="DejaVu Sans,sans-serif" font-size="22">{err_txt}</text>'
                 '</svg>'
             )
         else:
             svg = (
-                '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
-                '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
-                '<stop offset="0%" stop-color="#121827"/><stop offset="100%" stop-color="#080A0F"/></linearGradient></defs>'
-                '<rect width="144" height="144" rx="20" fill="url(#bg)"/>'
-                '<rect x="1.5" y="1.5" width="141" height="141" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>'
-                '<path d="M22 12 L24 17 L29 19 L24 21 L22 26 L20 21 L15 19 L20 17 Z" fill="#38BDF8"/>'
-                '<text x="35" y="23" fill="#E2E8F0" font-family="sans-serif" font-size="10.5" font-weight="800" letter-spacing="0.8">QUOTAS</text>'
-                '<rect x="8" y="31" width="128" height="48" rx="10" fill="#0D121D" stroke="#1A2233" stroke-width="1"/>'
-                '<text x="14" y="44" fill="#38BDF8" font-family="sans-serif" font-size="9.5" font-weight="800" letter-spacing="0.6">GEMINI</text>'
-                + _bar(48, "5h", g5)
-                + _bar(64, "7d", gw)
-                + '<rect x="8" y="85" width="128" height="48" rx="10" fill="#0D121D" stroke="#1A2233" stroke-width="1"/>'
-                '<text x="14" y="98" fill="#A78BFA" font-family="sans-serif" font-size="9.5" font-weight="800" letter-spacing="0.6">CLAUDE / GPT</text>'
-                + _bar(102, "5h", c5)
-                + _bar(118, "7d", cw)
+                '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+                '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+                '<text x="144" y="42" text-anchor="middle" fill="#E2E8F0" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="700" letter-spacing="2">QUOTAS</text>'
+                + _row(56, "GEMINI", "#38BDF8", g5, gw)
+                + _row(170, "CLAUDE", "#A78BFA", c5, cw)
                 + '</svg>'
             )
         return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
@@ -359,22 +353,18 @@ class OpenDeckBridge:
                 self._agy_fetching = False
 
     def _render_agysess_svg(self, active_cnt, total_cnt):
-        col = "#34D399" if active_cnt > 0 else "#64748B"
+        col = "#34D399" if active_cnt > 0 else "#94A3B8"
         ring = "#10B981" if active_cnt > 0 else "#334155"
         pill_bg = "#0C2D22" if active_cnt > 0 else "#151B28"
-        sub = f"{active_cnt} ACTIVE" if active_cnt > 0 else "IDLE"
+        sub = "ACTIVE" if active_cnt > 0 else "IDLE"
         svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
-            '<defs><linearGradient id="sbg" x1="0" y1="0" x2="1" y2="1">'
-            '<stop offset="0%" stop-color="#121827"/><stop offset="100%" stop-color="#080A0F"/></linearGradient></defs>'
-            '<rect width="144" height="144" rx="20" fill="url(#sbg)"/>'
-            '<rect x="1.5" y="1.5" width="141" height="141" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>'
-            '<path d="M22 14 L24 19 L29 21 L24 23 L22 28 L20 23 L15 21 L20 19 Z" fill="#38BDF8"/>'
-            '<text x="34" y="25" fill="#E2E8F0" font-family="sans-serif" font-size="10.5" font-weight="800" letter-spacing="0.8">SESSIONS</text>'
-            f'<circle cx="72" cy="70" r="30" fill="#0D121D" stroke="{ring}" stroke-width="3"/>'
-            f'<text x="72" y="81" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="34" font-weight="800">{active_cnt}</text>'
-            f'<rect x="26" y="109" width="92" height="22" rx="11" fill="{pill_bg}" stroke="{ring}" stroke-width="1"/>'
-            f'<text x="72" y="124" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="10.5" font-weight="800">{sub} · {total_cnt}</text>'
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+            '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+            '<text x="144" y="44" text-anchor="middle" fill="#E2E8F0" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="700" letter-spacing="2">SESSIONS</text>'
+            f'<circle cx="144" cy="138" r="64" fill="#121722" stroke="{ring}" stroke-width="7"/>'
+            f'<text x="144" y="162" text-anchor="middle" fill="{col}" font-family="DejaVu Sans,sans-serif" font-size="72" font-weight="700">{active_cnt}</text>'
+            f'<rect x="52" y="220" width="184" height="44" rx="22" fill="{pill_bg}"/>'
+            f'<text x="144" y="249" text-anchor="middle" fill="{col}" font-family="DejaVu Sans,sans-serif" font-size="21" font-weight="700">{sub} · {total_cnt}</text>'
             '</svg>'
         )
         return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")

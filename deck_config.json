@@ -101,6 +101,43 @@
           "type": "shell",
           "command": ""
         }
+      ],
+      "hidden": false
+    },
+    {
+      "name": "Page 2",
+      "cols": 5,
+      "rows": 3,
+      "buttons": [
+        {
+          "label": "",
+          "icon": "🎮",
+          "color": "#202530",
+          "type": "shell",
+          "command": "",
+          "subtitle": "",
+          "badge": "",
+          "color2": "",
+          "borderColor": "#323949",
+          "textColor": "#ffffff",
+          "image": "",
+          "widget": "",
+          "toggle": false
+        },
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
       ]
     }
   ]
