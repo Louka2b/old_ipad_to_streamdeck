@@ -2656,7 +2656,8 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 dev_id = (body.get("deviceId") or "__ALL_BOOT__").strip()
                 mode = (body.get("mode") or "toggle").strip()
-                res = _smarthome_quick_toggle(dev_id, mode)
+                act = (body.get("action") or "toggle").strip().lower()
+                res = _smarthome_quick_toggle(dev_id, mode, act)
                 self._send_json(res)
 
             elif path == "/api/system/sunshine":
@@ -3591,39 +3592,54 @@ def _set_sunshine_state(enable):
 _sh_quick_states = {}  # key -> bool
 
 
-def _smarthome_quick_toggle(dev_id, mode="toggle"):
-    """Toggle a Smart Home device (or ALL Boot/Shutdown) with 0% idle CPU."""
-    key = f"{dev_id}:{mode}"
-    cur = bool(_sh_quick_states.get(key, False))
-    nxt = not cur
-    _sh_quick_states[key] = nxt
+def _smarthome_quick_toggle(dev_id, mode="toggle", action="toggle"):
+    """Read or toggle a Smart Home device (synced with Controls menu & PC Boot/Shutdown)."""
     try:
         cfg = smart_home.load_smarthome_config()
+        states = dict(cfg.get("device_states") or {})
         if dev_id == "__ALL_BOOT__":
+            name = "All LEDs"
+            enabled_ids = [d.get("id") for d in (cfg.get("devices") or []) if d.get("enabled", True)]
+            if "__ALL_BOOT__" in states:
+                cur = bool(states["__ALL_BOOT__"])
+            elif enabled_ids:
+                cur = any(bool(states.get(did, False)) for did in enabled_ids)
+            else:
+                cur = False
+            if action == "status":
+                return {"ok": True, "active": cur, "name": name}
+            nxt = not cur
+            smart_home._record_device_state("__ALL_BOOT__", nxt)
+            for did in enabled_ids:
+                smart_home._record_device_state(did, nxt)
             trig = "on_boot" if nxt else "on_shutdown"
             acts = ((cfg.get("automations") or {}).get(trig) or {}).get("actions") or []
             if acts:
                 threading.Thread(target=smart_home.run_automation, args=(trig, True), daemon=True).start()
             else:
                 threading.Thread(target=smart_home.control_all, args=("on" if nxt else "off",), daemon=True).start()
-            return {"ok": True, "active": nxt, "name": "All LEDs"}
+            return {"ok": True, "active": nxt, "name": name}
+
         dev = next((d for d in (cfg.get("devices") or []) if d.get("id") == dev_id), None)
         name = (dev.get("name") if dev else "") or "LED"
+        cur = bool(states.get(dev_id, False))
+        if action == "status":
+            return {"ok": True, "active": cur, "name": name}
         if not dev:
-            return {"ok": False, "active": nxt, "name": name}
+            return {"ok": False, "active": cur, "name": name}
+        nxt = not cur
+        smart_home._record_device_state(dev_id, nxt)
         if mode == "govee_scene" and dev.get("brand") == "govee":
             def _do_govee():
                 if nxt:
                     smart_home.control_device(dev_id, "on", None)
                     smart_home.control_device(dev_id, "color", "#38BDF8")
                 else:
-                    # Prefer the user's configured shutdown Ambilight action for this device
                     sd_acts = ((cfg.get("automations") or {}).get("on_shutdown") or {}).get("actions") or []
                     ambi = next((a for a in sd_acts if a.get("device_id") == dev_id and a.get("action") in ("work_mode", "snapshot")), None)
                     if ambi:
                         smart_home.control_device(dev_id, ambi["action"], ambi.get("value"))
                     else:
-                        # Fallback: find a video/ambilight work_mode or turn off
                         wms = dev.get("work_modes") or []
                         vm = next((w for w in wms if "video" in str(w.get("name", "")).lower() or "ambi" in str(w.get("name", "")).lower()), None)
                         if vm:
@@ -3637,7 +3653,7 @@ def _smarthome_quick_toggle(dev_id, mode="toggle"):
         return {"ok": True, "active": nxt, "name": name}
     except Exception as ex:
         print("[SmartHome-Toggle] err:", ex, flush=True)
-        return {"ok": False, "active": nxt, "name": "LED"}
+        return {"ok": False, "active": False, "name": "LED"}
 
 
 def _set_screen_preview(target):

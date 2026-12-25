@@ -65,6 +65,7 @@ def _default_config():
             "on_boot": {"enabled": True, "actions": []},
             "on_shutdown": {"enabled": True, "actions": []},
         },
+        "device_states": {},
     }
 
 
@@ -875,6 +876,25 @@ def control_matter(dev, action, value=None):
 # ---------------------------------------------------------------------------
 # Unified Control & Automations
 # ---------------------------------------------------------------------------
+def _record_device_state(device_id, is_on):
+    try:
+        cfg = load_smarthome_config()
+        st = cfg.setdefault("device_states", {})
+        if st.get(device_id) != bool(is_on):
+            st[device_id] = bool(is_on)
+            save_smarthome_config(cfg)
+    except Exception:
+        pass
+
+
+def get_device_states():
+    try:
+        cfg = load_smarthome_config()
+        return dict(cfg.get("device_states") or {})
+    except Exception:
+        return {}
+
+
 def control_device(device_id, action, value=None):
     cfg = load_smarthome_config()
     dev = next((d for d in cfg.get("devices", []) if d.get("id") == device_id), None)
@@ -882,16 +902,24 @@ def control_device(device_id, action, value=None):
         return False, f"Device not found: {device_id}"
     brand = dev.get("brand")
     if brand == "govee":
-        return control_govee(dev, action, value)
+        ok, msg = control_govee(dev, action, value)
     elif brand == "meross":
-        return control_meross(dev, action)
+        ok, msg = control_meross(dev, action)
     elif brand == "googlehome":
-        return control_google_home(dev, action)
+        ok, msg = control_google_home(dev, action)
     elif brand == "homeassistant":
-        return control_homeassistant(dev, action, value)
+        ok, msg = control_homeassistant(dev, action, value)
     elif brand == "matter":
-        return control_matter(dev, action, value)
-    return False, "Unknown brand"
+        ok, msg = control_matter(dev, action, value)
+    else:
+        return False, "Unknown brand"
+    if ok:
+        act_l = str(action or "").lower()
+        if act_l in ("on", "color", "brightness"):
+            _record_device_state(device_id, True)
+        elif act_l in ("off", "snapshot", "work_mode"):
+            _record_device_state(device_id, False)
+    return ok, msg
 
 
 def control_all(action="on"):
@@ -915,6 +943,7 @@ def control_all(action="on"):
             except Exception as e:
                 results.append({"ok": False, "message": str(e)})
     all_ok = all(r.get("ok") for r in results)
+    _record_device_state("__ALL_BOOT__", act == "on")
     return all_ok, ("Done" if all_ok else "Some devices failed"), results
 
 
@@ -970,6 +999,8 @@ def run_automation(trigger_name, force=False):
             except Exception as e:
                 results.append({"ok": False, "message": str(e)})
     all_ok = all(r.get("ok") for r in results)
+    if trigger_name in ("on_boot", "on_shutdown"):
+        _record_device_state("__ALL_BOOT__", trigger_name == "on_boot")
     return all_ok, ("Done" if all_ok else "Some actions failed"), results
 
 

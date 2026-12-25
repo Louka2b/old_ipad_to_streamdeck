@@ -259,6 +259,8 @@ class OpenDeckBridge:
         self._wperf_mode = 0  # 0=CPU/GPU/RAM, 1=Net/Ping
         self._wperf_last_svg = None
         self._sh_states = {}  # ctx -> bool (active)
+        self._sh_contexts = {}  # ctx -> settings dict
+        self._sh_last_svg = {}  # ctx -> last data URI
 
     def _render_keepawake_svg(self, active):
         if active:
@@ -570,12 +572,16 @@ class OpenDeckBridge:
                 sec_c = self._wclock_show_sec
                 has_w = bool(self._wweather_contexts)
                 has_p = bool(self._wperf_contexts)
+                sh_items = list(self._sh_contexts.items())
             if has_c and (sec_c or tick % 5 == 0):
                 self._refresh_widget_clock()
             if has_p and (tick % 3 == 0):
                 self._refresh_widget_perf()
             if has_w and (tick % 60 == 0):
                 self._refresh_widget_weather()
+            if sh_items and (tick % 2 == 0):
+                for sctx, sst in sh_items:
+                    self._fire_smarthome_toggle(sctx, sst, toggle=False, force=False)
 
     def _render_smarthome_svg(self, name, active, mode="toggle"):
         def _esc(s):
@@ -614,22 +620,23 @@ class OpenDeckBridge:
         )
         return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
-    def _fire_smarthome_toggle(self, ctx, settings, toggle=False):
+    def _fire_smarthome_toggle(self, ctx, settings, toggle=False, force=False):
         st = settings or {}
         dev_id = st.get("deviceId") or "__ALL_BOOT__"
         dev_name = st.get("deviceName") or "LEDs"
         mode = st.get("mode") or "toggle"
         try:
-            if toggle:
-                res = http_post_json("/api/smarthome/quick_toggle", {"deviceId": dev_id, "mode": mode}, timeout=6)
-                active = bool(res.get("active")) if isinstance(res, dict) else False
-                if isinstance(res, dict) and res.get("name"):
-                    dev_name = res["name"]
-            else:
-                active = bool(self._sh_states.get(ctx, False))
-            self._sh_states[ctx] = active
+            action = "toggle" if toggle else "status"
+            res = http_post_json("/api/smarthome/quick_toggle", {"deviceId": dev_id, "mode": mode, "action": action}, timeout=6)
+            active = bool(res.get("active")) if isinstance(res, dict) else False
+            if isinstance(res, dict) and res.get("name"):
+                dev_name = res["name"]
             uri = self._render_smarthome_svg(dev_name, active, mode)
-            if ctx:
+            with self._agy_lock:
+                prev = self._sh_last_svg.get(ctx)
+                self._sh_states[ctx] = active
+                self._sh_last_svg[ctx] = uri
+            if ctx and (force or toggle or uri != prev):
                 self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
         except Exception:
             pass
@@ -1050,11 +1057,15 @@ class OpenDeckBridge:
                         threading.Thread(target=self._refresh_widget_perf, args=(True,), daemon=True).start()
                     elif act_a == "com.ipad.streamdeck.smarthome_toggle" and ctx:
                         st = ((msg.get("payload") or {}).get("settings") or {})
-                        threading.Thread(target=self._fire_smarthome_toggle, args=(ctx, st, False), daemon=True).start()
+                        with self._agy_lock:
+                            self._sh_contexts[ctx] = st
+                        threading.Thread(target=self._fire_smarthome_toggle, args=(ctx, st, False, True), daemon=True).start()
                 elif ev == "didReceiveSettings":
                     if msg.get("action") == "com.ipad.streamdeck.smarthome_toggle" and msg.get("context"):
                         st = ((msg.get("payload") or {}).get("settings") or {})
-                        threading.Thread(target=self._fire_smarthome_toggle, args=(msg.get("context"), st, False), daemon=True).start()
+                        with self._agy_lock:
+                            self._sh_contexts[msg.get("context")] = st
+                        threading.Thread(target=self._fire_smarthome_toggle, args=(msg.get("context"), st, False, True), daemon=True).start()
                 elif ev == "willDisappear":
                     act_d = msg.get("action")
                     ctx = msg.get("context")
@@ -1079,6 +1090,9 @@ class OpenDeckBridge:
                     elif act_d == "com.ipad.streamdeck.widget_perf" and ctx:
                         with self._agy_lock:
                             self._wperf_contexts.discard(ctx)
+                    elif act_d == "com.ipad.streamdeck.smarthome_toggle" and ctx:
+                        with self._agy_lock:
+                            self._sh_contexts.pop(ctx, None)
                 elif ev == "keyDown":
                     act = msg.get("action", "")
                     if act == "com.ipad.streamdeck.widget_clock":
