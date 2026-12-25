@@ -1644,8 +1644,16 @@ def _wrap_agy_html(body_html):
         '.msg{border-radius:12px;padding:10px 13px;margin-bottom:10px;}'
         '.user{background:#12253f;border:1px solid #1f3c66;}'
         '.ai{background:#141a26;border:1px solid #222c40;}'
-        '.tool{background:#101520;border:1px solid #1d2536;color:#7dd3fc;font-size:12px;'
-        'padding:6px 10px;border-radius:8px;margin-bottom:8px;font-family:Menlo,Courier,monospace;}'
+        '.tgroup{background:#0f1420;border:1px solid #1e283b;border-radius:10px;margin-bottom:10px;overflow:hidden;}'
+        '.thead{padding:8px 11px;color:#7dd3fc;font-size:12.5px;font-weight:600;cursor:pointer;'
+        '-webkit-tap-highlight-color:rgba(56,189,248,0.18);display:block;}'
+        '.thead .arr{display:inline-block;width:14px;color:#38bdf8;}'
+        '.tbody{display:none;border-top:1px solid #1a2334;padding:7px 11px;background:#0a0e17;}'
+        '.tgroup.open .tbody{display:block;}'
+        '.trow{font-family:Menlo,Courier,monospace;font-size:11.5px;color:#cbd5e1;padding:3px 0;border-bottom:1px solid #131a28;}'
+        '.trow:last-child{border-bottom:none;}'
+        '.tname{color:#38bdf8;font-weight:700;}'
+        '.targ{color:#94a3b8;}'
         '.role{font-size:10.5px;font-weight:700;letter-spacing:.7px;margin-bottom:5px;text-transform:uppercase;}'
         '.user .role{color:#60a5fa;} .ai .role{color:#34d399;}'
         'h1,h2,h3{margin:8px 0 5px;color:#fff;} h1{font-size:17px;} h2{font-size:15.5px;} h3{font-size:14.5px;}'
@@ -1659,8 +1667,41 @@ def _wrap_agy_html(body_html):
         '.empty{color:#64748b;text-align:center;margin-top:40px;font-size:14px;}'
         '</style></head><body>'
         + body_html +
-        '<script>window.scrollTo(0,document.body.scrollHeight);</script></body></html>'
+        '<script>'
+        'function tg(el){'
+        'var p=el.parentNode;var arr=el.getElementsByTagName("span")[0];'
+        'if(p.className.indexOf("open")>=0){p.className="tgroup";if(arr)arr.innerHTML="&#9656;";}'
+        'else{p.className="tgroup open";if(arr)arr.innerHTML="&#9662;";}'
+        '}'
+        'window.scrollTo(0,document.body.scrollHeight);'
+        '</script></body></html>'
     )
+
+
+def _format_tool_entry(tc):
+    import html as _html
+    fn = tc.get("name") or (tc.get("function") or {}).get("name") or "tool"
+    args = tc.get("arguments") or tc.get("args") or (tc.get("function") or {}).get("arguments") or ""
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except Exception:
+            pass
+    summary = ""
+    if isinstance(args, dict):
+        summary = (
+            args.get("toolSummary")
+            or args.get("CommandLine")
+            or args.get("Path")
+            or args.get("query")
+            or ""
+        )
+    elif isinstance(args, str):
+        summary = args
+    summary = str(summary).strip().replace("\n", " ")[:140]
+    if summary:
+        return f'<div class="trow"><span class="tname">{_html.escape(fn)}</span> <span class="targ">— {_html.escape(summary)}</span></div>'
+    return f'<div class="trow"><span class="tname">{_html.escape(fn)}</span></div>'
 
 
 def _read_agy_transcript_html(conv_id):
@@ -1676,11 +1717,26 @@ def _read_agy_transcript_html(conv_id):
     try:
         sz = os.path.getsize(tpath)
         with open(tpath, "rb") as f:
-            if sz > 120000:
-                f.seek(sz - 120000)
+            if sz > 524288:
+                f.seek(sz - 524288)
                 f.readline()
             raw = f.read().decode("utf-8", "ignore")
         blocks = []
+        pending_tools = []  # group consecutive tool calls into one expandable card!
+
+        def _flush_tools():
+            if not pending_tools:
+                return
+            cnt = len(pending_tools)
+            lbl = f"{cnt} command" + ("s" if cnt != 1 else "") + " / tool" + ("s" if cnt != 1 else "") + " (tap to expand)"
+            blocks.append(
+                '<div class="tgroup">'
+                '<div class="thead" onclick="tg(this)"><span class="arr">&#9656;</span>⚙ ' + lbl + '</div>'
+                '<div class="tbody">' + "".join(pending_tools) + '</div>'
+                '</div>'
+            )
+            pending_tools.clear()
+
         for line in raw.splitlines():
             line = line.strip()
             if not line:
@@ -1695,21 +1751,20 @@ def _read_agy_transcript_html(conv_id):
                 m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", c, re.S)
                 txt = (m.group(1) if m else c).strip()
                 if txt:
-                    blocks.append('<div class="msg user"><div class="role">You</div>' + _render_markdown_html(txt[:900]) + '</div>')
+                    _flush_tools()
+                    blocks.append('<div class="msg user"><div class="role">You</div>' + _render_markdown_html(txt[:2000]) + '</div>')
             elif t == "PLANNER_RESPONSE":
                 c = (obj.get("content") or "").strip()
                 tcs = obj.get("tool_calls") or []
-                if tcs:
-                    names = []
-                    for tc in tcs:
-                        fn = tc.get("name") or (tc.get("function") or {}).get("name") or "tool"
-                        names.append(fn)
-                    blocks.append('<div class="tool">⚙ ' + ", ".join(names) + '</div>')
+                for tc in tcs:
+                    pending_tools.append(_format_tool_entry(tc))
                 if c:
-                    blocks.append('<div class="msg ai"><div class="role">Antigravity</div>' + _render_markdown_html(c[:2500]) + '</div>')
+                    _flush_tools()
+                    blocks.append('<div class="msg ai"><div class="role">Antigravity</div>' + _render_markdown_html(c[:8000]) + '</div>')
+        _flush_tools()
         if not blocks:
             return _wrap_agy_html('<div class="empty">Session started — waiting for messages...</div>')
-        return _wrap_agy_html("\n".join(blocks[-24:]))
+        return _wrap_agy_html("\n".join(blocks[-90:]))
     except Exception as e:
         return _wrap_agy_html(f'<div class="empty">Could not read transcript: {e}</div>')
 

@@ -4386,6 +4386,19 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 
 - (void)actionSheet:(UIActionSheet *)actionSheet clickedButtonAtIndex:(NSInteger)buttonIndex {
     if (!_agyMenuConvId || [_agyMenuConvId length] == 0) return;
+    if (buttonIndex == actionSheet.destructiveButtonIndex) {
+        // Confirm before permanently deleting!
+        NSString *msg = [NSString stringWithFormat:@"Permanently delete \"%@\"?", _agyMenuTitle ?: @"this conversation"];
+        UIAlertView *av = [[UIAlertView alloc] initWithTitle:@"Delete Conversation"
+                                                     message:msg
+                                                    delegate:self
+                                           cancelButtonTitle:@"Cancel"
+                                           otherButtonTitles:@"Delete", nil];
+        av.tag = 2;
+        [av show];
+        [av release];
+        return;
+    }
     if (buttonIndex == actionSheet.firstOtherButtonIndex + 1) {
         // Rename prompt
         UIAlertView *av = [[UIAlertView alloc] initWithTitle:@"Rename Conversation"
@@ -4393,6 +4406,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
                                                     delegate:self
                                            cancelButtonTitle:@"Cancel"
                                            otherButtonTitles:@"Save", nil];
+        av.tag = 1;
         av.alertViewStyle = UIAlertViewStylePlainTextInput;
         UITextField *tf = [av textFieldAtIndex:0];
         tf.text = _agyMenuTitle ?: @"";
@@ -4402,9 +4416,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         return;
     }
     NSString *act = nil;
-    if (buttonIndex == actionSheet.destructiveButtonIndex) {
-        act = @"delete";
-    } else if (buttonIndex == actionSheet.firstOtherButtonIndex) {
+    if (buttonIndex == actionSheet.firstOtherButtonIndex) {
         act = _agyMenuIsPinned ? @"unpin" : @"pin";
     } else if (_agyMenuIsActive && buttonIndex == actionSheet.firstOtherButtonIndex + 2) {
         act = @"stop";
@@ -4422,16 +4434,28 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 
 - (void)alertView:(UIAlertView *)alertView clickedButtonAtIndex:(NSInteger)buttonIndex {
     if (buttonIndex == 1 && _agyMenuConvId && [_agyMenuConvId length] > 0) {
-        UITextField *tf = [alertView textFieldAtIndex:0];
-        NSString *newTitle = [tf.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (newTitle && [newTitle length] > 0) {
+        if (alertView.tag == 2) {
+            // Confirmed delete
             NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
                 _agyMenuConvId, @"id",
-                @"rename", @"action",
-                newTitle, @"title", nil];
+                @"delete", @"action", nil];
             NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
             if (jd && [jd length] > 0) {
                 [self sendFrameType:MSG_AGY_ACTION payload:[jd bytes] length:(uint32_t)[jd length]];
+            }
+        } else if (alertView.tag == 1) {
+            // Rename
+            UITextField *tf = [alertView textFieldAtIndex:0];
+            NSString *newTitle = [tf.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (newTitle && [newTitle length] > 0) {
+                NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+                    _agyMenuConvId, @"id",
+                    @"rename", @"action",
+                    newTitle, @"title", nil];
+                NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+                if (jd && [jd length] > 0) {
+                    [self sendFrameType:MSG_AGY_ACTION payload:[jd bytes] length:(uint32_t)[jd length]];
+                }
             }
         }
     }
