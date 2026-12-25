@@ -1413,7 +1413,7 @@ static UIImage *sharedColorWheelImage(int dim) {
     UIButton *dismissBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     dismissBtn.frame = CGRectMake(0, 0, w, h);
     dismissBtn.backgroundColor = [UIColor blackColor];
-    [dismissBtn addTarget:self action:@selector(onCloseClockOverlay) forControlEvents:UIControlEventTouchUpInside];
+    [dismissBtn addTarget:self action:@selector(onCloseClockOverlay) forControlEvents:UIControlEventTouchDown];
     [_clockOverlay addSubview:dismissBtn];
 
     _bigClockLabel = [[UILabel alloc] initWithFrame:CGRectMake(0, floorf(h * 0.13f), w, 130)];
@@ -1497,7 +1497,7 @@ static UIImage *sharedColorWheelImage(int dim) {
         [mb setTitle:[mTitles objectAtIndex:i] forState:UIControlStateNormal];
         [mb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
         [mb setTitleColor:[UIColor colorWithRed:0.55f green:0.75f blue:1.0f alpha:1.0f] forState:UIControlStateHighlighted];
-        [mb addTarget:self action:@selector(onClockMediaTap:) forControlEvents:UIControlEventTouchUpInside];
+        [mb addTarget:self action:@selector(onClockMediaTap:) forControlEvents:UIControlEventTouchDown];
         [npCard addSubview:mb];
     }
 
@@ -1571,7 +1571,7 @@ static UIImage *sharedColorWheelImage(int dim) {
 
     UIButton *bgBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     bgBtn.frame = b;
-    [bgBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
+    [bgBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchDown];
     [_shutdownOverlay addSubview:bgBtn];
 
     CGFloat cw = 520.0f, ch = 204.0f;
@@ -1610,7 +1610,7 @@ static UIImage *sharedColorWheelImage(int dim) {
     cancelBtn.titleLabel.font = [UIFont boldSystemFontOfSize:16.0f];
     [cancelBtn setTitle:@"Cancel" forState:UIControlStateNormal];
     [cancelBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [cancelBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchUpInside];
+    [cancelBtn addTarget:self action:@selector(onCancelShutdown) forControlEvents:UIControlEventTouchDown];
     [card addSubview:cancelBtn];
 
     UIButton *rebootBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1743,7 +1743,7 @@ static void registerBundledFontsOnce(void) {
     ctrlCBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     [ctrlCBtn setTitle:@"Ctrl+C" forState:UIControlStateNormal];
     [ctrlCBtn setTitleColor:[UIColor colorWithRed:1.0f green:0.74f blue:0.38f alpha:1.0f] forState:UIControlStateNormal];
-    [ctrlCBtn addTarget:self action:@selector(onTermCtrlC) forControlEvents:UIControlEventTouchUpInside];
+    [ctrlCBtn addTarget:self action:@selector(onTermCtrlC) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:ctrlCBtn];
 
     UIButton *clearBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1755,7 +1755,7 @@ static void registerBundledFontsOnce(void) {
     clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     [clearBtn setTitle:@"Clear" forState:UIControlStateNormal];
     [clearBtn setTitleColor:[UIColor colorWithRed:0.82f green:0.86f blue:0.93f alpha:1.0f] forState:UIControlStateNormal];
-    [clearBtn addTarget:self action:@selector(onTermClear) forControlEvents:UIControlEventTouchUpInside];
+    [clearBtn addTarget:self action:@selector(onTermClear) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:clearBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1765,7 +1765,7 @@ static void registerBundledFontsOnce(void) {
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.0f];
     [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [closeBtn addTarget:self action:@selector(onCloseTerminalOverlay) forControlEvents:UIControlEventTouchUpInside];
+    [closeBtn addTarget:self action:@selector(onCloseTerminalOverlay) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:closeBtn];
 
     UIView *hdrSep = [[UIView alloc] initWithFrame:CGRectMake(0, 47, w, 1)];
@@ -1781,6 +1781,8 @@ static void registerBundledFontsOnce(void) {
         ?: [UIFont fontWithName:@"Courier" size:11.5f];
 
     _termScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(4, 50, w - 8, h - 50 - barH)];
+    _termScroll.delaysContentTouches = NO;
+    _termScroll.canCancelContentTouches = YES;
     _termScroll.backgroundColor = termBg;
     _termScroll.opaque = YES;
     [_termOverlay addSubview:_termScroll];
@@ -1821,7 +1823,7 @@ static void registerBundledFontsOnce(void) {
         qb.titleLabel.font = [UIFont fontWithName:@"Courier-Bold" size:12.0f] ?: [UIFont boldSystemFontOfSize:12.0f];
         [qb setTitle:qc forState:UIControlStateNormal];
         [qb setTitleColor:[UIColor colorWithRed:0.75f green:0.84f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
-        [qb addTarget:self action:@selector(onTermQuickCmdTap:) forControlEvents:UIControlEventTouchUpInside];
+        [qb addTarget:self action:@selector(onTermQuickCmdTap:) forControlEvents:UIControlEventTouchDown];
         [_termInputBar addSubview:qb];
         qx += qw + 8.0f;
     }
@@ -1835,7 +1837,7 @@ static void registerBundledFontsOnce(void) {
     histBtn.titleLabel.font = [UIFont boldSystemFontOfSize:11.0f];
     [histBtn setTitle:@"^ Previous" forState:UIControlStateNormal];
     [histBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.84f blue:0.94f alpha:1.0f] forState:UIControlStateNormal];
-    [histBtn addTarget:self action:@selector(onTermHistoryUp) forControlEvents:UIControlEventTouchUpInside];
+    [histBtn addTarget:self action:@selector(onTermHistoryUp) forControlEvents:UIControlEventTouchDown];
     [_termInputBar addSubview:histBtn];
 
     // Row 2: Prompt + TextField + Send button
@@ -1877,7 +1879,7 @@ static void registerBundledFontsOnce(void) {
     sendBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
     [sendBtn setTitle:@"Send" forState:UIControlStateNormal];
     [sendBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [sendBtn addTarget:self action:@selector(onTermSendTap) forControlEvents:UIControlEventTouchUpInside];
+    [sendBtn addTarget:self action:@selector(onTermSendTap) forControlEvents:UIControlEventTouchDown];
     [_termInputBar addSubview:sendBtn];
 
     [self.view addSubview:_termOverlay];
@@ -2083,7 +2085,7 @@ static void registerBundledFontsOnce(void) {
     UIButton *dismissBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     dismissBtn.frame = b;
     dismissBtn.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [dismissBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
+    [dismissBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchDown];
     [_clipBackdrop addSubview:dismissBtn];
 
     CGFloat pw = 680.0f, ph = 468.0f;
@@ -2132,7 +2134,7 @@ static void registerBundledFontsOnce(void) {
     clearBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     [clearBtn setTitle:@"Clear" forState:UIControlStateNormal];
     [clearBtn setTitleColor:[UIColor colorWithRed:0.80f green:0.85f blue:0.95f alpha:1.0f] forState:UIControlStateNormal];
-    [clearBtn addTarget:self action:@selector(onClearClipboardHistory) forControlEvents:UIControlEventTouchUpInside];
+    [clearBtn addTarget:self action:@selector(onClearClipboardHistory) forControlEvents:UIControlEventTouchDown];
     [_clipPanel addSubview:clearBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -2142,7 +2144,7 @@ static void registerBundledFontsOnce(void) {
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
     [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [closeBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchUpInside];
+    [closeBtn addTarget:self action:@selector(onCloseClipboardPanel) forControlEvents:UIControlEventTouchDown];
     [_clipPanel addSubview:closeBtn];
 
     [_clipPanel release];
@@ -2309,7 +2311,7 @@ static void registerBundledFontsOnce(void) {
     UIButton *dismissBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     dismissBtn.frame = b;
     dismissBtn.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [dismissBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
+    [dismissBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchDown];
     [_queueBackdrop addSubview:dismissBtn];
 
     CGFloat pw = 820.0f, ph = 600.0f;
@@ -2321,6 +2323,8 @@ static void registerBundledFontsOnce(void) {
     [_queueBackdrop addSubview:_queuePanel];
 
     _queueScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 12, pw - 28, ph - 74)];
+    _queueScroll.delaysContentTouches = NO;
+    _queueScroll.canCancelContentTouches = YES;
     _queueScroll.backgroundColor = _queuePanel.backgroundColor;
     _queueScroll.opaque = YES;
     [_queuePanel addSubview:_queueScroll];
@@ -2348,7 +2352,7 @@ static void registerBundledFontsOnce(void) {
     refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.5f];
     [refBtn setTitle:@"Refresh" forState:UIControlStateNormal];
     [refBtn setTitleColor:[UIColor colorWithRed:0.78f green:0.85f blue:0.96f alpha:1.0f] forState:UIControlStateNormal];
-    [refBtn addTarget:self action:@selector(onRefreshCiderQueue) forControlEvents:UIControlEventTouchUpInside];
+    [refBtn addTarget:self action:@selector(onRefreshCiderQueue) forControlEvents:UIControlEventTouchDown];
     [_queuePanel addSubview:refBtn];
 
     UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -2358,7 +2362,7 @@ static void registerBundledFontsOnce(void) {
     closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.5f];
     [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
     [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [closeBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchUpInside];
+    [closeBtn addTarget:self action:@selector(onCloseCiderQueue) forControlEvents:UIControlEventTouchDown];
     [_queuePanel addSubview:closeBtn];
 
     [_queuePanel release];
@@ -2531,7 +2535,7 @@ static void registerBundledFontsOnce(void) {
     // Left Column: Applications
     UIView *leftBox = [[UIView alloc] initWithFrame:CGRectMake(pad, pad, colW, colH)];
     leftBox.backgroundColor = panelBg;
-    leftBox.clipsToBounds = YES;
+    leftBox.opaque = YES;
     leftBox.layer.cornerRadius = 16.0f;
     leftBox.layer.borderWidth = 1.5f;
     leftBox.layer.borderColor = [UIColor colorWithRed:0.20f green:0.24f blue:0.32f alpha:1.0f].CGColor;
@@ -2550,13 +2554,15 @@ static void registerBundledFontsOnce(void) {
     _appsScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 46, colW - 24, colH - 58)];
     _appsScroll.backgroundColor = panelBg;
     _appsScroll.opaque = YES;
+    _appsScroll.delaysContentTouches = NO;
+    _appsScroll.canCancelContentTouches = YES;
     [leftBox addSubview:_appsScroll];
     [_appsScroll release];
 
     // Right Column: Discord Voice Participants
     UIView *rightBox = [[UIView alloc] initWithFrame:CGRectMake(pad + colW + gap, pad, colW, colH)];
     rightBox.backgroundColor = panelBg;
-    rightBox.clipsToBounds = YES;
+    rightBox.opaque = YES;
     rightBox.layer.cornerRadius = 16.0f;
     rightBox.layer.borderWidth = 1.5f;
     rightBox.layer.borderColor = [UIColor colorWithRed:0.30f green:0.26f blue:0.55f alpha:1.0f].CGColor;
@@ -2575,6 +2581,8 @@ static void registerBundledFontsOnce(void) {
     _discordScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 46, colW - 24, colH - 58)];
     _discordScroll.backgroundColor = panelBg;
     _discordScroll.opaque = YES;
+    _discordScroll.delaysContentTouches = NO;
+    _discordScroll.canCancelContentTouches = YES;
     [rightBox addSubview:_discordScroll];
     [_discordScroll release];
 }
@@ -2596,7 +2604,7 @@ static void registerBundledFontsOnce(void) {
 
         UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
         card.backgroundColor = cardBg;
-        card.clipsToBounds = YES;
+        card.opaque = YES;
         card.layer.cornerRadius = 12.0f;
         card.layer.borderWidth = 1.0f;
         card.layer.borderColor = [UIColor colorWithRed:0.19f green:0.22f blue:0.29f alpha:1.0f].CGColor;
@@ -2709,7 +2717,7 @@ static void registerBundledFontsOnce(void) {
 
         UIView *card = [[UIView alloc] initWithFrame:CGRectMake(0, y, w, rowH)];
         card.backgroundColor = cardBg;
-        card.clipsToBounds = YES;
+        card.opaque = YES;
         card.layer.cornerRadius = 12.0f;
         card.layer.borderWidth = 1.0f;
         card.layer.borderColor = [UIColor colorWithRed:0.24f green:0.22f blue:0.38f alpha:1.0f].CGColor;
@@ -3039,6 +3047,8 @@ static void registerBundledFontsOnce(void) {
     _sinksContainer.showsVerticalScrollIndicator = YES;
     _sinksContainer.backgroundColor = panelBg;
     _sinksContainer.opaque = YES;
+    _sinksContainer.delaysContentTouches = NO;
+    _sinksContainer.canCancelContentTouches = YES;
     [_screenPanel addSubview:_sinksContainer];
     [_sinksContainer release];
 }
@@ -3160,6 +3170,8 @@ static void registerBundledFontsOnce(void) {
     _smartHomeList = [[UIScrollView alloc] initWithFrame:CGRectMake(14, 106, pw - 28, ph - 120)];
     _smartHomeList.backgroundColor = panelBg;
     _smartHomeList.opaque = YES;
+    _smartHomeList.delaysContentTouches = NO;
+    _smartHomeList.canCancelContentTouches = YES;
     [_smartHomeOverlay addSubview:_smartHomeList];
     [_smartHomeList release];
 }
@@ -3639,7 +3651,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [self sendFrameType:MSG_ACTIVE_TAB payload:&tabByte length:1];
 
     if (animated) {
-        [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        [UIView animateWithDuration:0.07 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
             _pillThumb.frame = targetThumb;
             _pillThumb.backgroundColor = thumbColor;
         } completion:nil];
@@ -4078,6 +4090,8 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_monDetailListHdr release];
 
     _monDetailProcScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 48, rightW - 24, paneH - 60)];
+    _monDetailProcScroll.delaysContentTouches = NO;
+    _monDetailProcScroll.canCancelContentTouches = YES;
     _monDetailProcScroll.backgroundColor = cardBg;
     _monDetailProcScroll.opaque = YES;
     [rightCard addSubview:_monDetailProcScroll];
@@ -4350,6 +4364,8 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agySessScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8, 10, leftW - 16, ph - 20)];
     _agySessScroll.backgroundColor = cardBg;
     _agySessScroll.opaque = YES;
+    _agySessScroll.delaysContentTouches = NO;
+    _agySessScroll.canCancelContentTouches = YES;
     [_agyLeftCard addSubview:_agySessScroll];
     [_agySessScroll release];
 
@@ -4437,7 +4453,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agySendBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
     [_agySendBtn setTitle:@"Send" forState:UIControlStateNormal];
     [_agySendBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [_agySendBtn addTarget:self action:@selector(onAgySendTap) forControlEvents:UIControlEventTouchUpInside];
+    [_agySendBtn addTarget:self action:@selector(onAgySendTap) forControlEvents:UIControlEventTouchDown];
     [_agyInputBar addSubview:_agySendBtn];
 
     [[NSNotificationCenter defaultCenter] removeObserver:self name:UIKeyboardWillShowNotification object:nil];
@@ -4461,7 +4477,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agySlimRailBtn.hidden = !_agySidebarCollapsed;
     [_agyCollapseBtn setTitle:(_agySidebarCollapsed ? @"List" : @"Hide") forState:UIControlStateNormal];
 
-    [UIView animateWithDuration:0.18 animations:^{
+    [UIView animateWithDuration:0.08 animations:^{
         _agyRightCard.frame = CGRectMake(rightX, py, rightW, ph);
         _agyLogHdr.frame = CGRectMake(16, 12, rightW - 32, 24);
         _agyWebView.frame = CGRectMake(10, 42, iw, ph - 42.0f - 58.0f);
@@ -5531,11 +5547,17 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             NSArray *sess = [retained objectForKey:@"sessions"];
                             NSString *sel = [retained objectForKey:@"selected"];
                             NSString *htmlDoc = [retained objectForKey:@"html"];
-                            [_agySessions release];
-                            _agySessions = [sess isKindOfClass:[NSArray class]] ? [sess retain] : nil;
+                            BOOL sessChanged = !(_agySessions && [sess isKindOfClass:[NSArray class]] && [_agySessions isEqualToArray:sess]);
+                            BOOL selChanged = ([sel isKindOfClass:[NSString class]] && [sel length] > 0 && !(_agySelectedId && [_agySelectedId isEqualToString:sel]));
+                            if (sessChanged) {
+                                [_agySessions release];
+                                _agySessions = [sess isKindOfClass:[NSArray class]] ? [sess retain] : nil;
+                            }
                             if ([sel isKindOfClass:[NSString class]] && [sel length] > 0) {
-                                [_agySelectedId release];
-                                _agySelectedId = [sel retain];
+                                if (selChanged) {
+                                    [_agySelectedId release];
+                                    _agySelectedId = [sel retain];
+                                }
                                 for (NSDictionary *s in _agySessions) {
                                     if ([[s objectForKey:@"id"] isEqualToString:sel]) {
                                         _agyLogHdr.text = [s objectForKey:@"title"] ?: @"Live Transcript";
@@ -5558,7 +5580,9 @@ static int recv_exact(int fd, void *buf, size_t n) {
                                     [_agyWebView loadHTMLString:sized baseURL:nil];
                                 }
                             }
-                            [self rebuildAgySessionsUI];
+                            if (sessChanged || selChanged || [_agySessScroll.subviews count] == 0) {
+                                [self rebuildAgySessionsUI];
+                            }
                             [retained release];
                         });
                     }
