@@ -797,7 +797,9 @@ static UIImage *sharedColorWheelImage(int dim) {
     UIImageView *_imageView;
     id _target;
     SEL _action;
+    BOOL _directMode;
     CGPoint _startPt;
+    CGPoint _prevPt;
     BOOL _moved;
     BOOL _twoFinger;
     double _lastSendTs;
@@ -808,19 +810,21 @@ static UIImage *sharedColorWheelImage(int dim) {
 @property (nonatomic, assign) UIImageView *imageView;
 @property (nonatomic, assign) id target;
 @property (nonatomic, assign) SEL action;
+@property (nonatomic, assign) BOOL directMode;
 @property (nonatomic, readonly) uint8_t lastKind;
 @property (nonatomic, readonly) uint16_t lastNX;
 @property (nonatomic, readonly) uint16_t lastNY;
 @end
 
 @implementation ScreenTouchView
-@synthesize imageView = _imageView, target = _target, action = _action, lastKind = _lastKind, lastNX = _lastNX, lastNY = _lastNY;
+@synthesize imageView = _imageView, target = _target, action = _action, directMode = _directMode, lastKind = _lastKind, lastNX = _lastNX, lastNY = _lastNY;
 
 - (id)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (self) {
         self.backgroundColor = [UIColor clearColor];
         self.multipleTouchEnabled = YES;
+        _directMode = YES;
     }
     return self;
 }
@@ -862,30 +866,52 @@ static UIImage *sharedColorWheelImage(int dim) {
     }
 }
 
+- (void)emitRelKind:(uint8_t)kind dx:(int16_t)dx dy:(int16_t)dy {
+    _lastKind = kind;
+    _lastNX = (uint16_t)dx;
+    _lastNY = (uint16_t)dy;
+    if (_target && _action && [_target respondsToSelector:_action]) {
+        [_target performSelector:_action withObject:self];
+    }
+}
+
 - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
     NSArray *all = [[event allTouches] allObjects];
     if ([all count] >= 2) {
         _twoFinger = YES;
         CGPoint p = [[all objectAtIndex:0] locationInView:self];
-        [self emitKind:0 pt:p];
+        _prevPt = p;
+        if (_directMode) [self emitKind:0 pt:p];
         return;
     }
     _twoFinger = NO;
     _moved = NO;
     _startPt = [[touches anyObject] locationInView:self];
+    _prevPt = _startPt;
     _lastSendTs = CFAbsoluteTimeGetCurrent();
-    [self emitKind:0 pt:_startPt];
+    if (_directMode) {
+        [self emitKind:0 pt:_startPt];
+    }
 }
 
 - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
     CGPoint p = [[touches anyObject] locationInView:self];
-    CGFloat dx = p.x - _startPt.x;
-    CGFloat dy = p.y - _startPt.y;
-    if (dx * dx + dy * dy > 196.0f) _moved = YES; // >14px = drag move
+    CGFloat tdx = p.x - _startPt.x;
+    CGFloat tdy = p.y - _startPt.y;
+    if (tdx * tdx + tdy * tdy > 144.0f) _moved = YES; // >12px = drag move
     double now = CFAbsoluteTimeGetCurrent();
     if (now - _lastSendTs >= 0.016) { // 60 Hz smooth cursor
         _lastSendTs = now;
-        [self emitKind:0 pt:p];
+        if (_directMode) {
+            [self emitKind:0 pt:p];
+        } else {
+            int16_t rx = (int16_t)((p.x - _prevPt.x) * 2.2f);
+            int16_t ry = (int16_t)((p.y - _prevPt.y) * 2.2f);
+            _prevPt = p;
+            if (rx != 0 || ry != 0) {
+                [self emitRelKind:10 dx:rx dy:ry];
+            }
+        }
     }
 }
 
@@ -893,11 +919,13 @@ static UIImage *sharedColorWheelImage(int dim) {
     CGPoint p = [[touches anyObject] locationInView:self];
     if (_twoFinger) {
         _twoFinger = NO;
-        [self emitKind:2 pt:p]; // Two-finger tap -> Right Click
+        if (_directMode) [self emitKind:2 pt:p];
+        else [self emitRelKind:12 dx:0 dy:0];
     } else if (!_moved) {
-        [self emitKind:1 pt:p]; // Quick tap -> Left Click
+        if (_directMode) [self emitKind:1 pt:p];
+        else [self emitRelKind:11 dx:0 dy:0];
     } else {
-        [self emitKind:0 pt:p]; // Final cursor position
+        if (_directMode) [self emitKind:0 pt:p];
     }
 }
 @end
@@ -1020,6 +1048,11 @@ static UIImage *sharedColorWheelImage(int dim) {
     UIView *_scrPrevOverlay;
     UIImageView *_scrPrevIV;
     volatile int _scrFrameBusy;
+    ScreenTouchView *_scrTouchView;
+    UIButton *_scrModeTrack;
+    UIView *_scrModeThumb;
+    UILabel *_scrModeLbl;
+    BOOL _scrDirectMode;
     UILabel *_scrPrevTitleLbl;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
@@ -4805,11 +4838,38 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _scrPrevTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 8, 520, 30)];
     _scrPrevTitleLbl.backgroundColor = hdr.backgroundColor;
     _scrPrevTitleLbl.opaque = YES;
-    _scrPrevTitleLbl.font = [UIFont boldSystemFontOfSize:16.0f];
+    _scrPrevTitleLbl.font = [UIFont boldSystemFontOfSize:15.0f];
     _scrPrevTitleLbl.textColor = [UIColor colorWithRed:0.86f green:0.90f blue:0.97f alpha:1.0f];
-    _scrPrevTitleLbl.text = @"Screen Preview  ·  Drag = Move  ·  Tap = Click  ·  2-Finger = Right Click";
+    _scrPrevTitleLbl.text = @"Direct Touch  ·  Tap = Click  ·  Drag = Move  ·  2-Finger = Right Click";
     [hdr addSubview:_scrPrevTitleLbl];
     [_scrPrevTitleLbl release];
+
+    _scrDirectMode = YES;
+    _scrModeLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - 310, 8, 118, 30)];
+    _scrModeLbl.backgroundColor = hdr.backgroundColor;
+    _scrModeLbl.opaque = YES;
+    _scrModeLbl.textAlignment = NSTextAlignmentRight;
+    _scrModeLbl.font = [UIFont boldSystemFontOfSize:13.5f];
+    _scrModeLbl.textColor = [UIColor colorWithRed:0.20f green:0.83f blue:0.60f alpha:1.0f];
+    _scrModeLbl.text = @"Direct Touch";
+    [hdr addSubview:_scrModeLbl];
+    [_scrModeLbl release];
+
+    _scrModeTrack = [UIButton buttonWithType:UIButtonTypeCustom];
+    _scrModeTrack.frame = CGRectMake(w - 184, 9, 54, 28);
+    _scrModeTrack.backgroundColor = [UIColor colorWithRed:0.13f green:0.62f blue:0.42f alpha:1.0f];
+    _scrModeTrack.layer.cornerRadius = 14.0f;
+    _scrModeTrack.layer.borderWidth = 1.0f;
+    _scrModeTrack.layer.borderColor = [UIColor colorWithRed:0.25f green:0.85f blue:0.60f alpha:0.6f].CGColor;
+    [_scrModeTrack addTarget:self action:@selector(onToggleScreenInputMode) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:_scrModeTrack];
+
+    _scrModeThumb = [[UIView alloc] initWithFrame:CGRectMake(28, 3, 22, 22)];
+    _scrModeThumb.backgroundColor = [UIColor whiteColor];
+    _scrModeThumb.layer.cornerRadius = 11.0f;
+    _scrModeThumb.userInteractionEnabled = NO;
+    [_scrModeTrack addSubview:_scrModeThumb];
+    [_scrModeThumb release];
 
     UIButton *cBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     cBtn.frame = CGRectMake(w - 114, 7, 96, 32);
@@ -4828,12 +4888,38 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_scrPrevOverlay addSubview:_scrPrevIV];
     [_scrPrevIV release];
 
-    ScreenTouchView *stv = [[ScreenTouchView alloc] initWithFrame:imgFrame];
-    stv.imageView = _scrPrevIV;
-    stv.target = self;
-    stv.action = @selector(onScreenTouchEvent:);
-    [_scrPrevOverlay addSubview:stv];
-    [stv release];
+    _scrTouchView = [[ScreenTouchView alloc] initWithFrame:imgFrame];
+    _scrTouchView.imageView = _scrPrevIV;
+    _scrTouchView.directMode = _scrDirectMode;
+    _scrTouchView.target = self;
+    _scrTouchView.action = @selector(onScreenTouchEvent:);
+    [_scrPrevOverlay addSubview:_scrTouchView];
+    [_scrTouchView release];
+}
+
+- (void)onToggleScreenInputMode {
+    _scrDirectMode = !_scrDirectMode;
+    if (_scrTouchView) _scrTouchView.directMode = _scrDirectMode;
+    [UIView animateWithDuration:0.18 animations:^{
+        if (_scrDirectMode) {
+            _scrModeThumb.frame = CGRectMake(28, 3, 22, 22);
+            _scrModeTrack.backgroundColor = [UIColor colorWithRed:0.13f green:0.62f blue:0.42f alpha:1.0f];
+            _scrModeTrack.layer.borderColor = [UIColor colorWithRed:0.25f green:0.85f blue:0.60f alpha:0.6f].CGColor;
+        } else {
+            _scrModeThumb.frame = CGRectMake(4, 3, 22, 22);
+            _scrModeTrack.backgroundColor = [UIColor colorWithRed:0.16f green:0.36f blue:0.72f alpha:1.0f];
+            _scrModeTrack.layer.borderColor = [UIColor colorWithRed:0.32f green:0.62f blue:0.96f alpha:0.6f].CGColor;
+        }
+    }];
+    if (_scrDirectMode) {
+        _scrModeLbl.text = @"Direct Touch";
+        _scrModeLbl.textColor = [UIColor colorWithRed:0.20f green:0.83f blue:0.60f alpha:1.0f];
+        _scrPrevTitleLbl.text = @"Direct Touch  ·  Tap = Click  ·  Drag = Move  ·  2-Finger = Right Click";
+    } else {
+        _scrModeLbl.text = @"Trackpad";
+        _scrModeLbl.textColor = [UIColor colorWithRed:0.38f green:0.74f blue:0.98f alpha:1.0f];
+        _scrPrevTitleLbl.text = @"Trackpad Mode  ·  Drag = Move  ·  Tap = Click  ·  2-Finger = Right Click";
+    }
 }
 
 - (void)onScreenTouchEvent:(ScreenTouchView *)stv {

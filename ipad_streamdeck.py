@@ -2823,6 +2823,7 @@ _scr_cond = threading.Condition(_scr_lock)
 _scr_target = ""  # "" = stopped (0% CPU), else monitor name ("DP-1", "DP-2", "HDMI-A-1", "ALL")
 _scr_cached_mons = []
 _scr_uinput = None
+_scr_uinput_rel = None
 _scr_uinput_lock = threading.Lock()
 
 
@@ -2849,14 +2850,86 @@ def _get_uinput_mouse():
             return None
 
 
+def _get_uinput_trackpad():
+    global _scr_uinput_rel
+    if IS_WINDOWS:
+        return None
+    with _scr_uinput_lock:
+        if _scr_uinput_rel is not None:
+            return _scr_uinput_rel
+        try:
+            from evdev import UInput, ecodes as e
+            cap = {
+                e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
+                e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL],
+            }
+            _scr_uinput_rel = UInput(cap, name="iPad-StreamDeck-Trackpad")
+            return _scr_uinput_rel
+        except Exception as ex:
+            print("[Screen-Trackpad] UInput error:", ex, flush=True)
+            return None
+
+
 def _on_screen_touch(kind, nx, ny):
-    """Map normalized (0..1, 0..1) touch on the previewed monitor to exact PC mouse coordinates."""
+    """Handle both Direct Touch (kind 0..2, normalized 0..1) and Trackpad (kind 10..13, relative dx/dy)."""
     global _scr_cached_mons
+    if not _scr_target:
+        return
+
+    # Trackpad relative mode (kind 10=move, 11=left click, 12=right click, 13=scroll)
+    if kind >= 10:
+        dx = int(nx)
+        dy = int(ny)
+        if IS_WINDOWS:
+            try:
+                import ctypes
+                u32 = ctypes.windll.user32
+                if kind == 10 and (dx or dy):
+                    u32.mouse_event(0x0001, dx, dy, 0, 0)
+                elif kind == 11:
+                    u32.mouse_event(0x0002, 0, 0, 0, 0)
+                    u32.mouse_event(0x0004, 0, 0, 0, 0)
+                elif kind == 12:
+                    u32.mouse_event(0x0008, 0, 0, 0, 0)
+                    u32.mouse_event(0x0010, 0, 0, 0, 0)
+                elif kind == 13 and dy:
+                    u32.mouse_event(0x0800, 0, 0, dy * 120, 0)
+            except Exception:
+                pass
+            return
+        ui = _get_uinput_trackpad()
+        if ui is None:
+            return
+        try:
+            from evdev import ecodes as e
+            with _scr_uinput_lock:
+                if kind == 10:
+                    if dx:
+                        ui.write(e.EV_REL, e.REL_X, dx)
+                    if dy:
+                        ui.write(e.EV_REL, e.REL_Y, dy)
+                    if dx or dy:
+                        ui.syn()
+                elif kind == 11:
+                    ui.write(e.EV_KEY, e.BTN_LEFT, 1)
+                    ui.syn()
+                    ui.write(e.EV_KEY, e.BTN_LEFT, 0)
+                    ui.syn()
+                elif kind == 12:
+                    ui.write(e.EV_KEY, e.BTN_RIGHT, 1)
+                    ui.syn()
+                    ui.write(e.EV_KEY, e.BTN_RIGHT, 0)
+                    ui.syn()
+                elif kind == 13 and dy:
+                    ui.write(e.EV_REL, e.REL_WHEEL, dy)
+                    ui.syn()
+        except Exception:
+            pass
+        return
+
     nx = max(0.0, min(1.0, float(nx)))
     ny = max(0.0, min(1.0, float(ny)))
     target = _scr_target
-    if not target:
-        return
     if not _scr_cached_mons:
         _scr_cached_mons = _list_pc_monitors()
     mons = _scr_cached_mons

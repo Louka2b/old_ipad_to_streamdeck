@@ -637,10 +637,16 @@ class USBDeckBridge:
                         except Exception:
                             pass
                 elif msg_type == MSG_SCREEN_TOUCH and len(payload) >= 5:
-                    kind, nx, ny = struct.unpack(">BHH", payload[:5])
+                    kind = payload[0]
+                    if kind >= 10:
+                        _, dx, dy = struct.unpack(">Bhh", payload[:5])
+                        arg1, arg2 = dx, dy
+                    else:
+                        _, nx, ny = struct.unpack(">BHH", payload[:5])
+                        arg1, arg2 = nx / 65535.0, ny / 65535.0
                     if "on_screen_touch" in self.cb:
                         try:
-                            self.cb["on_screen_touch"](kind, nx / 65535.0, ny / 65535.0)
+                            self.cb["on_screen_touch"](kind, arg1, arg2)
                         except Exception:
                             pass
                 elif msg_type == MSG_PING:
