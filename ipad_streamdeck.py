@@ -1547,6 +1547,106 @@ def kill_process_by_pid(pid):
 
 
 # ---------------------------------------------------------------------------
+# Antigravity Local Sessions & Live Transcript Viewer (for iPad)
+# ---------------------------------------------------------------------------
+def _find_agy_bin():
+    p = shutil.which("agy")
+    if p:
+        return p
+    for cand in (os.path.expanduser("~/.local/bin/agy"), "/usr/local/bin/agy", "/usr/bin/agy"):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _read_agy_transcript_tail(conv_id):
+    if not conv_id or "/" in conv_id or "\\" in conv_id or ".." in conv_id:
+        return ""
+    if IS_WINDOWS:
+        base = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "brain")
+    else:
+        base = os.path.expanduser("~/.gemini/antigravity-cli/brain")
+    tpath = os.path.join(base, conv_id, ".system_generated", "logs", "transcript.jsonl")
+    if not os.path.isfile(tpath):
+        return "No transcript log yet for this session."
+    try:
+        sz = os.path.getsize(tpath)
+        with open(tpath, "rb") as f:
+            if sz > 96000:
+                f.seek(sz - 96000)
+                f.readline()  # skip partial first line
+            raw = f.read().decode("utf-8", "ignore")
+        entries = []
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except Exception:
+                continue
+            t = obj.get("type", "")
+            if t == "USER_INPUT":
+                c = obj.get("content") or ""
+                m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", c, re.S)
+                txt = (m.group(1) if m else c).strip()
+                if txt:
+                    entries.append(f"▶ YOU:\n{txt[:600]}")
+            elif t == "PLANNER_RESPONSE":
+                c = (obj.get("content") or "").strip()
+                tcs = obj.get("tool_calls") or []
+                if tcs:
+                    names = []
+                    for tc in tcs:
+                        fn = tc.get("name") or (tc.get("function") or {}).get("name") or "tool"
+                        names.append(fn)
+                    entries.append(f"⚙ TOOLS: {', '.join(names)}")
+                if c:
+                    entries.append(f"✦ ANTIGRAVITY:\n{c[:1200]}")
+        if not entries:
+            return "Session started — waiting for messages..."
+        return "\n\n".join(entries[-22:])
+    except Exception as e:
+        return f"Could not read transcript: {e}"
+
+
+def get_agy_sessions_payload(selected_id="AUTO"):
+    agy_bin = _find_agy_bin()
+    sessions = []
+    if agy_bin:
+        try:
+            out = subprocess.check_output(
+                [agy_bin, "conversations", "list"],
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            ).decode("utf-8", "ignore")
+            for line in out.splitlines():
+                m = re.match(
+                    r"^([0-9a-f-]{36})\s+(\S+\s+\S+)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(active|idle)\s+(.*)$",
+                    line.strip(),
+                )
+                if m:
+                    sessions.append({
+                        "id": m.group(1),
+                        "size": m.group(2),
+                        "modified": m.group(3),
+                        "status": m.group(4),
+                        "title": (m.group(5).strip() or "(untitled)")[:48],
+                    })
+        except Exception:
+            pass
+    # Sort: active first, then most recently modified
+    sessions.sort(key=lambda s: (0 if s["status"] == "active" else 1, s["modified"]), reverse=False)
+    active_list = [s for s in sessions if s["status"] == "active"]
+    idle_list = sorted([s for s in sessions if s["status"] != "active"], key=lambda s: s["modified"], reverse=True)
+    sessions = (active_list + idle_list)[:18]
+
+    sel = selected_id if (selected_id and selected_id != "AUTO" and any(s["id"] == selected_id for s in sessions)) else (sessions[0]["id"] if sessions else "")
+    log_txt = _read_agy_transcript_tail(sel) if sel else "No local Antigravity sessions found."
+    return {"sessions": sessions, "selected": sel, "log": log_txt}
+
+
+# ---------------------------------------------------------------------------
 # Action Runner
 # ---------------------------------------------------------------------------
 def get_lan_ip():
@@ -2086,6 +2186,17 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
             elif path == "/api/ipad/open_clipboard":
                 if USB_BRIDGE is not None:
                     USB_BRIDGE.push_open_overlay(2)
+                self._send_json({"ok": True})
+
+            elif path == "/api/ipad/open_agy_sessions":
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_open_overlay(3)
+                    def _push_init():
+                        d = get_agy_sessions_payload("AUTO")
+                        if d and USB_BRIDGE is not None and USB_BRIDGE.connected:
+                            USB_BRIDGE.agy_viewing_id = d.get("selected") or "AUTO"
+                            USB_BRIDGE.push_agy_sessions(d)
+                    threading.Thread(target=_push_init, daemon=True).start()
                 self._send_json({"ok": True})
 
             elif path == "/api/ipad/settings":
@@ -2864,6 +2975,7 @@ def _init_usb_bridge():
         "on_smarthome_cmd": _on_smarthome_cmd,
         "get_mon_detail": get_top_processes_for_metric,
         "on_kill_proc": kill_process_by_pid,
+        "get_agy_sessions": get_agy_sessions_payload,
     })
     USB_BRIDGE.start()
 

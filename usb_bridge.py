@@ -54,6 +54,7 @@ MSG_CIDER_QUEUE = 0x0B
 MSG_OPEN_OVERLAY = 0x0C
 MSG_OD_BATCH = 0x0D
 MSG_MON_DETAIL = 0x0E
+MSG_AGY_SESSIONS = 0x0F
 OD_IMG_CACHE_MAX = 160
 
 
@@ -87,6 +88,7 @@ MSG_ACTIVE_TAB = 0x22
 MSG_SMARTHOME_CMD = 0x23
 MSG_MON_SELECT = 0x24
 MSG_KILL_PROC = 0x25
+MSG_AGY_SELECT = 0x26
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -185,6 +187,7 @@ class USBDeckBridge:
         self.connected = False
         self.active_tab = 0
         self.mon_detail_metric = ""
+        self.agy_viewing_id = ""
         self.device_serial = None
         self._sent_app_icons = set()
         self._od_sent_hashes = OrderedDict()  # uint64 fnv1a -> True (mirrors iPad 64-entry LRU)
@@ -389,9 +392,15 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_MON_DETAIL, json.dumps(payload_dict).encode("utf-8"))
 
+    def push_agy_sessions(self, payload_dict):
+        if not self.connected or not payload_dict:
+            return
+        self.send_frame(MSG_AGY_SESSIONS, json.dumps(payload_dict).encode("utf-8"))
+
     def _drop_connection(self):
         self.connected = False
         self.mon_detail_metric = ""
+        self.agy_viewing_id = ""
         self._sent_app_icons.clear()
         self._od_sent_hashes.clear()
         with self._od_cond:
@@ -554,6 +563,18 @@ class USBDeckBridge:
                             except Exception:
                                 pass
                         threading.Thread(target=_do_kill, daemon=True).start()
+                elif msg_type == MSG_AGY_SELECT:
+                    cid = payload.decode("utf-8", "ignore").strip()
+                    self.agy_viewing_id = cid
+                    if cid and "get_agy_sessions" in self.cb:
+                        def _push_agy(sel=cid):
+                            try:
+                                d = self.cb["get_agy_sessions"](sel)
+                                if d and self.connected and self.agy_viewing_id == sel:
+                                    self.push_agy_sessions(d)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_push_agy, daemon=True).start()
                 elif msg_type == MSG_PING:
                     pass
         except Exception:
@@ -573,6 +594,14 @@ class USBDeckBridge:
                         d = self.cb["get_mon_detail"](m)
                         if d and self.connected and self.mon_detail_metric == m:
                             self.push_mon_detail(d)
+                    except Exception:
+                        pass
+                aid = self.agy_viewing_id
+                if aid and "get_agy_sessions" in self.cb:
+                    try:
+                        ad = self.cb["get_agy_sessions"](aid)
+                        if ad and self.connected and self.agy_viewing_id == aid:
+                            self.push_agy_sessions(ad)
                     except Exception:
                         pass
 

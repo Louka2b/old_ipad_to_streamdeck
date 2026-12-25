@@ -239,6 +239,9 @@ class OpenDeckBridge:
         self._agy_contexts = set()
         self._agy_last_svg = None
         self._agy_fetching = False
+        self._agysess_contexts = set()
+        self._agysess_last_svg = None
+        self._agysess_fetching = False
 
     def _find_agy_bin(self):
         p = shutil.which("agy")
@@ -347,14 +350,66 @@ class OpenDeckBridge:
             with self._agy_lock:
                 self._agy_fetching = False
 
+    def _render_agysess_svg(self, active_cnt, total_cnt):
+        col = "#34D399" if active_cnt > 0 else "#94A3B8"
+        sub = f"{active_cnt} ACTIVE" if active_cnt > 0 else "IDLE"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
+            '<rect width="144" height="144" rx="18" fill="#0A0B0E"/>'
+            '<text x="72" y="26" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="11" font-weight="800" letter-spacing="1">AGY SESSIONS</text>'
+            f'<text x="72" y="84" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="44" font-weight="800">{active_cnt}</text>'
+            f'<text x="72" y="109" text-anchor="middle" fill="{col}" font-family="sans-serif" font-size="12" font-weight="800">{sub}</text>'
+            f'<text x="72" y="128" text-anchor="middle" fill="#64748B" font-family="sans-serif" font-size="10" font-weight="600">{total_cnt} total</text>'
+            '</svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _refresh_agy_sessions_badge(self):
+        with self._agy_lock:
+            if self._agysess_fetching or not self._agysess_contexts:
+                return
+            self._agysess_fetching = True
+        try:
+            agy_bin = self._find_agy_bin()
+            active_cnt = 0
+            total_cnt = 0
+            if agy_bin:
+                out = subprocess.check_output(
+                    [agy_bin, "conversations", "list"],
+                    stderr=subprocess.DEVNULL,
+                    timeout=8,
+                ).decode("utf-8", "ignore")
+                for line in out.splitlines():
+                    parts = line.split()
+                    if len(parts) >= 6 and len(parts[0]) == 36 and "-" in parts[0]:
+                        total_cnt += 1
+                        if "active" in parts[4:6]:
+                            active_cnt += 1
+            uri = self._render_agysess_svg(active_cnt, total_cnt)
+            with self._agy_lock:
+                self._agysess_last_svg = uri
+                ctxs = list(self._agysess_contexts)
+            for ctx in ctxs:
+                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+        except Exception:
+            pass
+        finally:
+            with self._agy_lock:
+                self._agysess_fetching = False
+
     def _agy_quota_loop(self):
+        tick = 0
         while self.running:
-            time.sleep(60.0)
+            time.sleep(15.0)
             if not self.running:
                 break
+            tick += 1
             with self._agy_lock:
-                has_ctx = bool(self._agy_contexts)
-            if has_ctx:
+                has_q = bool(self._agy_contexts)
+                has_s = bool(self._agysess_contexts)
+            if has_s:
+                self._refresh_agy_sessions_badge()
+            if has_q and (tick % 4 == 0):
                 self._refresh_agy_quota()
 
     def send_ws(self, obj):
@@ -548,21 +603,31 @@ class OpenDeckBridge:
                 if ev in ("setImage", "setBrightness"):
                     self._queue_bridge_event(msg)
                 elif ev == "willAppear":
-                    if msg.get("action") == "com.ipad.streamdeck.agyquota":
-                        ctx = msg.get("context")
-                        if ctx:
-                            with self._agy_lock:
-                                self._agy_contexts.add(ctx)
-                                cached_svg = self._agy_last_svg
-                            if cached_svg:
-                                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
-                            threading.Thread(target=self._refresh_agy_quota, daemon=True).start()
+                    act_a = msg.get("action")
+                    ctx = msg.get("context")
+                    if act_a == "com.ipad.streamdeck.agyquota" and ctx:
+                        with self._agy_lock:
+                            self._agy_contexts.add(ctx)
+                            cached_svg = self._agy_last_svg
+                        if cached_svg:
+                            self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
+                        threading.Thread(target=self._refresh_agy_quota, daemon=True).start()
+                    elif act_a == "com.ipad.streamdeck.agysessions" and ctx:
+                        with self._agy_lock:
+                            self._agysess_contexts.add(ctx)
+                            cached_svg = self._agysess_last_svg
+                        if cached_svg:
+                            self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
+                        threading.Thread(target=self._refresh_agy_sessions_badge, daemon=True).start()
                 elif ev == "willDisappear":
-                    if msg.get("action") == "com.ipad.streamdeck.agyquota":
-                        ctx = msg.get("context")
-                        if ctx:
-                            with self._agy_lock:
-                                self._agy_contexts.discard(ctx)
+                    act_d = msg.get("action")
+                    ctx = msg.get("context")
+                    if act_d == "com.ipad.streamdeck.agyquota" and ctx:
+                        with self._agy_lock:
+                            self._agy_contexts.discard(ctx)
+                    elif act_d == "com.ipad.streamdeck.agysessions" and ctx:
+                        with self._agy_lock:
+                            self._agysess_contexts.discard(ctx)
                 elif ev == "keyDown":
                     act = msg.get("action", "")
                     if act == "com.ipad.streamdeck.agyquota":
@@ -575,6 +640,7 @@ class OpenDeckBridge:
                     ep = {
                         "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
                         "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",
+                        "com.ipad.streamdeck.agysessions": "/api/ipad/open_agy_sessions",
                         "com.ipad.streamdeck.ciderqueue": "/api/cider/queue_open",
                         "com.ipad.streamdeck.power": "/api/system/shutdown_prompt",
                         "com.ipad.streamdeck.lock": "/api/system/lock",

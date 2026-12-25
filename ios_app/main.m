@@ -37,6 +37,7 @@
 #define MSG_OPEN_OVERLAY     0x0C
 #define MSG_OD_BATCH         0x0D
 #define MSG_MON_DETAIL       0x0E
+#define MSG_AGY_SESSIONS     0x0F
 #define OD_IMG_CACHE_MAX     160
 
 static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
@@ -71,6 +72,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_SMARTHOME_CMD    0x23
 #define MSG_MON_SELECT       0x24
 #define MSG_KILL_PROC        0x25
+#define MSG_AGY_SELECT       0x26
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -874,6 +876,14 @@ static UIImage *sharedColorWheelImage(int dim) {
     NSString *_monDetailMetric;
     UIColor *_monDetailAccent;
     NSArray *_monDetailProcs;
+
+    // Full-Screen Antigravity Local Sessions Viewer
+    UIView *_agyOverlay;
+    UIScrollView *_agySessScroll;
+    UITextView *_agyLogView;
+    UILabel *_agyLogHdr;
+    NSArray *_agySessions;
+    NSString *_agySelectedId;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
 
@@ -4041,6 +4051,217 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [self sendFrameType:MSG_MON_SELECT payload:NULL length:0];
 }
 
+// ---------------------------------------------------------------------------
+// Full-Screen Antigravity Local Sessions Viewer (Left: Sessions, Right: Live Log)
+// ---------------------------------------------------------------------------
+- (void)buildAgyOverlayIfNeeded {
+    if (_agyOverlay) return;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    UIColor *bg = [UIColor colorWithRed:0.043f green:0.051f blue:0.075f alpha:1.0f];
+    UIColor *cardBg = [UIColor colorWithRed:0.078f green:0.094f blue:0.133f alpha:1.0f];
+
+    _agyOverlay = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    _agyOverlay.backgroundColor = bg;
+    _agyOverlay.opaque = YES;
+    _agyOverlay.hidden = YES;
+    _agyOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view insertSubview:_agyOverlay belowSubview:_dimmerView];
+    [_agyOverlay release];
+
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 58)];
+    hdr.backgroundColor = [UIColor colorWithRed:0.060f green:0.072f blue:0.102f alpha:1.0f];
+    hdr.opaque = YES;
+    [_agyOverlay addSubview:hdr];
+    [hdr release];
+
+    UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(20, 13, 460, 32)];
+    tl.backgroundColor = hdr.backgroundColor;
+    tl.opaque = YES;
+    tl.font = [UIFont boldSystemFontOfSize:21.0f];
+    tl.textColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
+    tl.text = @"Antigravity — Local Sessions";
+    [hdr addSubview:tl];
+    [tl release];
+
+    UIButton *refBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    refBtn.frame = CGRectMake(w - 222, 12, 94, 34);
+    refBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.38f blue:0.74f alpha:1.0f];
+    refBtn.layer.cornerRadius = 10.0f;
+    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [refBtn setTitle:@"Refresh" forState:UIControlStateNormal];
+    [refBtn addTarget:self action:@selector(onRefreshAgySessions) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:refBtn];
+
+    UIButton *cBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    cBtn.frame = CGRectMake(w - 118, 12, 98, 34);
+    cBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.20f blue:0.28f alpha:1.0f];
+    cBtn.layer.cornerRadius = 10.0f;
+    cBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [cBtn setTitle:@"Close" forState:UIControlStateNormal];
+    [cBtn addTarget:self action:@selector(onCloseAgyOverlay) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:cBtn];
+
+    CGFloat py = 72.0f;
+    CGFloat ph = h - py - 18.0f;
+    CGFloat leftW = 344.0f;
+    CGFloat rightX = 18.0f + leftW + 14.0f;
+    CGFloat rightW = w - rightX - 18.0f;
+
+    UIView *leftCard = [[UIView alloc] initWithFrame:CGRectMake(18, py, leftW, ph)];
+    leftCard.backgroundColor = cardBg;
+    leftCard.opaque = YES;
+    leftCard.layer.cornerRadius = 14.0f;
+    leftCard.layer.borderWidth = 1.0f;
+    leftCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
+    [_agyOverlay addSubview:leftCard];
+    [leftCard release];
+
+    _agySessScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8, 10, leftW - 16, ph - 20)];
+    _agySessScroll.backgroundColor = cardBg;
+    _agySessScroll.opaque = YES;
+    [leftCard addSubview:_agySessScroll];
+    [_agySessScroll release];
+
+    UIView *rightCard = [[UIView alloc] initWithFrame:CGRectMake(rightX, py, rightW, ph)];
+    rightCard.backgroundColor = cardBg;
+    rightCard.opaque = YES;
+    rightCard.layer.cornerRadius = 14.0f;
+    rightCard.layer.borderWidth = 1.0f;
+    rightCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
+    [_agyOverlay addSubview:rightCard];
+    [rightCard release];
+
+    _agyLogHdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, rightW - 32, 24)];
+    _agyLogHdr.backgroundColor = cardBg;
+    _agyLogHdr.opaque = YES;
+    _agyLogHdr.font = [UIFont boldSystemFontOfSize:15.0f];
+    _agyLogHdr.textColor = [UIColor whiteColor];
+    _agyLogHdr.text = @"Live Transcript";
+    [rightCard addSubview:_agyLogHdr];
+    [_agyLogHdr release];
+
+    _agyLogView = [[UITextView alloc] initWithFrame:CGRectMake(12, 42, rightW - 24, ph - 54)];
+    _agyLogView.backgroundColor = [UIColor colorWithRed:0.050f green:0.060f blue:0.088f alpha:1.0f];
+    _agyLogView.opaque = YES;
+    _agyLogView.editable = NO;
+    _agyLogView.font = [UIFont systemFontOfSize:13.5f];
+    _agyLogView.textColor = [UIColor colorWithRed:0.86f green:0.90f blue:0.96f alpha:1.0f];
+    _agyLogView.text = @"Loading local Antigravity sessions...";
+    [rightCard addSubview:_agyLogView];
+    [_agyLogView release];
+}
+
+- (void)rebuildAgySessionsUI {
+    if (!_agySessScroll) return;
+    for (UIView *v in [_agySessScroll subviews]) [v removeFromSuperview];
+    CGFloat sw = _agySessScroll.bounds.size.width;
+    if (![_agySessions isKindOfClass:[NSArray class]] || [_agySessions count] == 0) {
+        UILabel *em = [[UILabel alloc] initWithFrame:CGRectMake(10, 80, sw - 20, 40)];
+        em.backgroundColor = _agySessScroll.backgroundColor;
+        em.opaque = YES;
+        em.textAlignment = NSTextAlignmentCenter;
+        em.font = [UIFont systemFontOfSize:14.0f];
+        em.textColor = [UIColor colorWithRed:0.55f green:0.62f blue:0.74f alpha:1.0f];
+        em.text = @"No sessions found";
+        [_agySessScroll addSubview:em];
+        [em release];
+        _agySessScroll.contentSize = CGSizeMake(sw, _agySessScroll.bounds.size.height);
+        return;
+    }
+
+    UIColor *selBg = [UIColor colorWithRed:0.12f green:0.20f blue:0.34f alpha:1.0f];
+    UIColor *rowA = [UIColor colorWithRed:0.095f green:0.112f blue:0.158f alpha:1.0f];
+    UIColor *rowB = [UIColor colorWithRed:0.082f green:0.096f blue:0.136f alpha:1.0f];
+    CGFloat rowH = 62.0f;
+    NSInteger n = (NSInteger)[_agySessions count];
+
+    for (NSInteger i = 0; i < n; i++) {
+        NSDictionary *s = [_agySessions objectAtIndex:i];
+        NSString *sid = [s objectForKey:@"id"] ?: @"";
+        NSString *title = [s objectForKey:@"title"] ?: @"(untitled)";
+        NSString *status = [s objectForKey:@"status"] ?: @"idle";
+        NSString *mod = [s objectForKey:@"modified"] ?: @"";
+        BOOL isAct = [status isEqualToString:@"active"];
+        BOOL isSel = (_agySelectedId && [sid isEqualToString:_agySelectedId]);
+        UIColor *rbg = isSel ? selBg : ((i % 2 == 0) ? rowA : rowB);
+
+        UIButton *row = [UIButton buttonWithType:UIButtonTypeCustom];
+        row.frame = CGRectMake(0, i * rowH, sw, rowH - 2.0f);
+        row.backgroundColor = rbg;
+        row.opaque = YES;
+        row.tag = i;
+        [row addTarget:self action:@selector(onTapAgySession:) forControlEvents:UIControlEventTouchUpInside];
+
+        UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(10, 14, 10, 10)];
+        dot.backgroundColor = isAct
+            ? [UIColor colorWithRed:0.20f green:0.83f blue:0.60f alpha:1.0f]
+            : [UIColor colorWithRed:0.40f green:0.46f blue:0.56f alpha:1.0f];
+        dot.layer.cornerRadius = 5.0f;
+        dot.userInteractionEnabled = NO;
+        [row addSubview:dot];
+        [dot release];
+
+        UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(26, 7, sw - 34, 22)];
+        tl.backgroundColor = rbg;
+        tl.opaque = YES;
+        tl.font = [UIFont boldSystemFontOfSize:14.0f];
+        tl.textColor = [UIColor whiteColor];
+        tl.text = title;
+        tl.userInteractionEnabled = NO;
+        [row addSubview:tl];
+        [tl release];
+
+        UILabel *sl = [[UILabel alloc] initWithFrame:CGRectMake(26, 32, sw - 34, 18)];
+        sl.backgroundColor = rbg;
+        sl.opaque = YES;
+        sl.font = [UIFont systemFontOfSize:11.5f];
+        sl.textColor = isAct
+            ? [UIColor colorWithRed:0.20f green:0.83f blue:0.60f alpha:1.0f]
+            : [UIColor colorWithRed:0.52f green:0.58f blue:0.70f alpha:1.0f];
+        sl.text = [NSString stringWithFormat:@"%@  ·  %@", [status uppercaseString], mod];
+        sl.userInteractionEnabled = NO;
+        [row addSubview:sl];
+        [sl release];
+
+        [_agySessScroll addSubview:row];
+    }
+    _agySessScroll.contentSize = CGSizeMake(sw, MAX(n * rowH, _agySessScroll.bounds.size.height));
+}
+
+- (void)onTapAgySession:(UIButton *)sender {
+    NSInteger idx = sender.tag;
+    if (![_agySessions isKindOfClass:[NSArray class]] || idx < 0 || idx >= (NSInteger)[_agySessions count]) return;
+    NSDictionary *s = [_agySessions objectAtIndex:idx];
+    NSString *sid = [s objectForKey:@"id"];
+    if (![sid isKindOfClass:[NSString class]] || [sid length] == 0) return;
+    [_agySelectedId release];
+    _agySelectedId = [sid retain];
+    _agyLogHdr.text = [s objectForKey:@"title"] ?: @"Live Transcript";
+    _agyLogView.text = @"Loading transcript...";
+    [self rebuildAgySessionsUI];
+    NSData *d = [sid dataUsingEncoding:NSUTF8StringEncoding];
+    [self sendFrameType:MSG_AGY_SELECT payload:[d bytes] length:(uint32_t)[d length]];
+}
+
+- (void)onRefreshAgySessions {
+    NSString *sel = (_agySelectedId && [_agySelectedId length] > 0) ? _agySelectedId : @"AUTO";
+    NSData *d = [sel dataUsingEncoding:NSUTF8StringEncoding];
+    [self sendFrameType:MSG_AGY_SELECT payload:[d bytes] length:(uint32_t)[d length]];
+}
+
+- (void)openAgySessionsOverlay {
+    [self buildAgyOverlayIfNeeded];
+    _agyOverlay.hidden = NO;
+    [self.view bringSubviewToFront:_agyOverlay];
+    [self onRefreshAgySessions];
+}
+
+- (void)onCloseAgyOverlay {
+    if (_agyOverlay) _agyOverlay.hidden = YES;
+    [self sendFrameType:MSG_AGY_SELECT payload:NULL length:0];
+}
+
 - (void)onCustomBtnTap:(UIButton *)sender {
     NSArray *pages = [_config objectForKey:@"pages"];
     if ([pages isKindOfClass:[NSArray class]] && _currentPage < (NSInteger)[pages count]) {
@@ -4717,6 +4938,36 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [retained release];
                         });
                     }
+                } else if (mtype == MSG_AGY_SESSIONS) {
+                    id parsed = [NSJSONSerialization JSONObjectWithData:buf options:0 error:nil];
+                    if ([parsed isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *retained = [parsed retain];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            NSArray *sess = [retained objectForKey:@"sessions"];
+                            NSString *sel = [retained objectForKey:@"selected"];
+                            NSString *logTxt = [retained objectForKey:@"log"];
+                            [_agySessions release];
+                            _agySessions = [sess isKindOfClass:[NSArray class]] ? [sess retain] : nil;
+                            if ([sel isKindOfClass:[NSString class]] && [sel length] > 0) {
+                                [_agySelectedId release];
+                                _agySelectedId = [sel retain];
+                                for (NSDictionary *s in _agySessions) {
+                                    if ([[s objectForKey:@"id"] isEqualToString:sel]) {
+                                        _agyLogHdr.text = [s objectForKey:@"title"] ?: @"Live Transcript";
+                                        break;
+                                    }
+                                }
+                            }
+                            if ([logTxt isKindOfClass:[NSString class]] && ![logTxt isEqualToString:_agyLogView.text]) {
+                                _agyLogView.text = logTxt;
+                                if ([logTxt length] > 0) {
+                                    [_agyLogView scrollRangeToVisible:NSMakeRange([logTxt length] - 1, 1)];
+                                }
+                            }
+                            [self rebuildAgySessionsUI];
+                            [retained release];
+                        });
+                    }
                 } else if (mtype == MSG_OPEN_OVERLAY && len >= 1) {
                     uint8_t ov = ((const uint8_t *)[buf bytes])[0];
                     dispatch_async(dispatch_get_main_queue(), ^{
@@ -4724,6 +4975,8 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [self onOpenTerminalOverlay];
                         } else if (ov == 2) {
                             [self onToggleClipboardPanel];
+                        } else if (ov == 3) {
+                            [self openAgySessionsOverlay];
                         }
                     });
                 } else if (mtype == MSG_TERM_OUT && len > 0) {

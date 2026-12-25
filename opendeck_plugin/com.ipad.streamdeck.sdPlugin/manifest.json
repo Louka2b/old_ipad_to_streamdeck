@@ -103,6 +103,20 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.agysessions",
+      "Name": "Antigravity Sessions",
+      "Icon": "icons/agysessions",
+      "Tooltip": "Shows active local Antigravity sessions and opens the live viewer on iPad",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/agysessions",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [
