@@ -53,6 +53,7 @@ MSG_OD_IMG_REF = 0x0A
 MSG_CIDER_QUEUE = 0x0B
 MSG_OPEN_OVERLAY = 0x0C
 MSG_OD_BATCH = 0x0D
+MSG_MON_DETAIL = 0x0E
 OD_IMG_CACHE_MAX = 160
 
 
@@ -84,6 +85,8 @@ MSG_OD_HAVE_HASHES = 0x20
 MSG_HAVE_ASSETS = 0x21
 MSG_ACTIVE_TAB = 0x22
 MSG_SMARTHOME_CMD = 0x23
+MSG_MON_SELECT = 0x24
+MSG_KILL_PROC = 0x25
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -181,6 +184,7 @@ class USBDeckBridge:
         self.send_lock = threading.Lock()
         self.connected = False
         self.active_tab = 0
+        self.mon_detail_metric = ""
         self.device_serial = None
         self._sent_app_icons = set()
         self._od_sent_hashes = OrderedDict()  # uint64 fnv1a -> True (mirrors iPad 64-entry LRU)
@@ -380,8 +384,14 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_OPEN_OVERLAY, struct.pack(">B", int(overlay_id)))
 
+    def push_mon_detail(self, payload_dict):
+        if not self.connected or not payload_dict:
+            return
+        self.send_frame(MSG_MON_DETAIL, json.dumps(payload_dict).encode("utf-8"))
+
     def _drop_connection(self):
         self.connected = False
+        self.mon_detail_metric = ""
         self._sent_app_icons.clear()
         self._od_sent_hashes.clear()
         with self._od_cond:
@@ -517,6 +527,33 @@ class USBDeckBridge:
                             self.cb["on_smarthome_cmd"](cmd_obj)
                         except Exception:
                             pass
+                elif msg_type == MSG_MON_SELECT:
+                    metric = payload.decode("utf-8", "ignore").strip()
+                    self.mon_detail_metric = metric
+                    if metric and "get_mon_detail" in self.cb:
+                        def _send_now(m=metric):
+                            try:
+                                d = self.cb["get_mon_detail"](m)
+                                if d and self.connected and self.mon_detail_metric == m:
+                                    self.push_mon_detail(d)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_send_now, daemon=True).start()
+                elif msg_type == MSG_KILL_PROC and len(payload) >= 4:
+                    pid = struct.unpack(">I", payload[:4])[0]
+                    if "on_kill_proc" in self.cb:
+                        def _do_kill(p=pid):
+                            try:
+                                self.cb["on_kill_proc"](p)
+                                time.sleep(0.25)
+                                m = self.mon_detail_metric
+                                if m and self.connected and "get_mon_detail" in self.cb:
+                                    d = self.cb["get_mon_detail"](m)
+                                    if d:
+                                        self.push_mon_detail(d)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_do_kill, daemon=True).start()
                 elif msg_type == MSG_PING:
                     pass
         except Exception:
@@ -527,9 +564,17 @@ class USBDeckBridge:
 
     def _widget_push_loop(self):
         while self._running:
-            time.sleep(1.0 if (self.connected and self.active_tab == 1) else 2.0)
+            time.sleep(1.0 if (self.connected and (self.active_tab == 1 or self.mon_detail_metric)) else 2.0)
             if self.connected:
                 self.push_widgets()
+                m = self.mon_detail_metric
+                if m and "get_mon_detail" in self.cb:
+                    try:
+                        d = self.cb["get_mon_detail"](m)
+                        if d and self.connected and self.mon_detail_metric == m:
+                            self.push_mon_detail(d)
+                    except Exception:
+                        pass
 
     def _connect_loop(self):
         woken_ids = set()

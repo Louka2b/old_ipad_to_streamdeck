@@ -36,7 +36,9 @@ else:
 
 from web_ipad import IPAD_HTML
 from web_studio import STUDIO_HTML
+from web_home import HOME_HTML
 from web_smarthome import SMARTHOME_HTML
+from web_settings import SETTINGS_HTML
 import smart_home
 from usb_bridge import USBDeckBridge
 from mixer_discord import DiscordVoiceClient, DiscordSoundboardMuter, CiderNowPlaying, read_mixer_apps, set_app_volume, get_cached_app_icons, get_cached_discord_avatars
@@ -1274,6 +1276,277 @@ def get_widgets():
 
 
 # ---------------------------------------------------------------------------
+# Per-Metric Top Processes Collector (for iPad Full-Screen Monitoring Detail)
+# ---------------------------------------------------------------------------
+_prev_proc_io = {}    # pid -> (ts, total_bytes)
+_prev_proc_drm = {}   # (pid, engine_key) -> (ts, ns)
+
+
+def _fmt_mem_kb(kb):
+    if kb >= 1024 * 1024:
+        return f"{kb / (1024.0 * 1024.0):.2f} GB"
+    if kb >= 1024:
+        return f"{kb / 1024.0:.0f} MB"
+    return f"{kb:.0f} KB"
+
+
+def _scan_drm_fdinfo():
+    """Read per-process AMDGPU/DRM VRAM & engine times from /proc/<pid>/fdinfo/*."""
+    import glob
+    my_pid = os.getpid()
+    per_pid = {}  # pid -> {"name": str, "vram_kb": int, "gfx_ns": int, "enc_ns": int, "dec_ns": int}
+    for pid_dir in glob.glob("/proc/[0-9]*"):
+        try:
+            pid = int(pid_dir.rsplit("/", 1)[1])
+            if pid <= 1 or pid == my_pid:
+                continue
+            fdinfo_dir = os.path.join(pid_dir, "fdinfo")
+            if not os.path.isdir(fdinfo_dir):
+                continue
+            seen_clients = set()
+            vram_kb = 0
+            gfx_ns = 0
+            enc_ns = 0
+            dec_ns = 0
+            for fn in os.listdir(fdinfo_dir):
+                try:
+                    with open(os.path.join(fdinfo_dir, fn), "r", encoding="utf-8", errors="ignore") as f:
+                        txt = f.read()
+                except OSError:
+                    continue
+                if "drm-driver:" not in txt:
+                    continue
+                cid = None
+                c_vram = 0
+                c_gfx = 0
+                c_enc = 0
+                c_dec = 0
+                for line in txt.splitlines():
+                    if line.startswith("drm-client-id:"):
+                        cid = line.split(":", 1)[1].strip()
+                    elif line.startswith("drm-memory-vram:"):
+                        parts = line.split(":", 1)[1].strip().split()
+                        if parts and parts[0].isdigit():
+                            v = int(parts[0])
+                            unit = parts[1].lower() if len(parts) > 1 else "kib"
+                            if "mib" in unit or "mb" in unit:
+                                v *= 1024
+                            c_vram += v
+                    elif line.startswith("drm-engine-gfx:") or line.startswith("drm-engine-compute:"):
+                        parts = line.split(":", 1)[1].strip().split()
+                        if parts and parts[0].isdigit():
+                            c_gfx += int(parts[0])
+                    elif line.startswith("drm-engine-enc:") or line.startswith("drm-engine-vcn_enc:"):
+                        parts = line.split(":", 1)[1].strip().split()
+                        if parts and parts[0].isdigit():
+                            c_enc += int(parts[0])
+                    elif line.startswith("drm-engine-dec:") or line.startswith("drm-engine-vcn_dec:"):
+                        parts = line.split(":", 1)[1].strip().split()
+                        if parts and parts[0].isdigit():
+                            c_dec += int(parts[0])
+                if cid and cid in seen_clients:
+                    continue
+                if cid:
+                    seen_clients.add(cid)
+                vram_kb += c_vram
+                gfx_ns += c_gfx
+                enc_ns += c_enc
+                dec_ns += c_dec
+            if vram_kb > 0 or gfx_ns > 0 or enc_ns > 0 or dec_ns > 0:
+                try:
+                    name = open(os.path.join(pid_dir, "comm"), "r", encoding="utf-8", errors="ignore").read().strip()
+                except OSError:
+                    name = f"PID {pid}"
+                per_pid[pid] = {"name": name, "vram_kb": vram_kb, "gfx_ns": gfx_ns, "enc_ns": enc_ns, "dec_ns": dec_ns}
+        except Exception:
+            continue
+    return per_pid
+
+
+def get_top_processes_for_metric(metric):
+    """Return top 15 apps/processes sorted by the selected Monitoring metric."""
+    metric = (metric or "cpu").strip()
+    my_pid = os.getpid()
+    rows = []
+
+    if IS_WINDOWS:
+        try:
+            import psutil
+            for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
+                try:
+                    info = proc.info
+                    pid = info.get("pid", 0)
+                    if pid <= 4 or pid == my_pid:
+                        continue
+                    name = info.get("name") or f"PID {pid}"
+                    if metric == "ram":
+                        mi = info.get("memory_info")
+                        kb = (mi.rss // 1024) if mi else 0
+                        rows.append((kb, pid, name, _fmt_mem_kb(kb)))
+                    elif metric == "disk_pct":
+                        io_c = proc.io_counters()
+                        tot = (io_c.read_bytes + io_c.write_bytes) if io_c else 0
+                        rows.append((tot, pid, name, _fmt_mem_kb(tot / 1024.0)))
+                    else:
+                        cpu = float(info.get("cpu_percent") or 0.0)
+                        rows.append((cpu, pid, name, f"{cpu:.1f}%"))
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    else:
+        try:
+            if metric == "cpu":
+                out = subprocess.check_output(
+                    ["ps", "-eo", "pid=,pcpu=,comm=", "--sort=-pcpu"],
+                    stderr=subprocess.DEVNULL, timeout=1.5
+                ).decode("utf-8", "ignore")
+                for line in out.splitlines():
+                    parts = line.strip().split(None, 2)
+                    if len(parts) < 3:
+                        continue
+                    pid = int(parts[0])
+                    if pid <= 1 or pid == my_pid:
+                        continue
+                    val = float(parts[1].replace(",", "."))
+                    name = parts[2].strip()
+                    if name.startswith(("kworker", "ksoftirqd", "migration", "rcu_", "ps")):
+                        continue
+                    rows.append((val, pid, name, f"{val:.1f}%"))
+                    if len(rows) >= 24:
+                        break
+
+            elif metric == "ram":
+                out = subprocess.check_output(
+                    ["ps", "-eo", "pid=,rss=,pmem=,comm=", "--sort=-rss"],
+                    stderr=subprocess.DEVNULL, timeout=1.5
+                ).decode("utf-8", "ignore")
+                for line in out.splitlines():
+                    parts = line.strip().split(None, 3)
+                    if len(parts) < 4:
+                        continue
+                    pid = int(parts[0])
+                    if pid <= 1 or pid == my_pid:
+                        continue
+                    rss_kb = int(parts[1])
+                    pmem = parts[2].replace(",", ".")
+                    name = parts[3].strip()
+                    rows.append((rss_kb, pid, name, f"{_fmt_mem_kb(rss_kb)} ({pmem}%)"))
+                    if len(rows) >= 24:
+                        break
+
+            elif metric == "disk_pct":
+                import glob
+                now = time.monotonic()
+                for pid_dir in glob.glob("/proc/[0-9]*"):
+                    try:
+                        pid = int(pid_dir.rsplit("/", 1)[1])
+                        if pid <= 1 or pid == my_pid:
+                            continue
+                        with open(os.path.join(pid_dir, "io"), "r", encoding="utf-8", errors="ignore") as f:
+                            txt = f.read()
+                        rb = wb = 0
+                        for ln in txt.splitlines():
+                            if ln.startswith("read_bytes:"):
+                                rb = int(ln.split(":", 1)[1].strip())
+                            elif ln.startswith("write_bytes:"):
+                                wb = int(ln.split(":", 1)[1].strip())
+                        tot = rb + wb
+                        prev = _prev_proc_io.get(pid)
+                        _prev_proc_io[pid] = (now, tot)
+                        rate = 0.0
+                        if prev and (now - prev[0]) > 0.1:
+                            rate = max(0.0, (tot - prev[1]) / (now - prev[0]))
+                        if tot > 0 or rate > 0:
+                            name = open(os.path.join(pid_dir, "comm"), "r", encoding="utf-8", errors="ignore").read().strip()
+                            if rate >= 1024.0:
+                                lbl = f"{rate / (1024.0 * 1024.0):.1f} MB/s" if rate >= 1024 * 1024 else f"{rate / 1024.0:.0f} KB/s"
+                                score = rate + 1e12
+                            else:
+                                lbl = f"{_fmt_mem_kb(tot / 1024.0)} total"
+                                score = float(tot)
+                            rows.append((score, pid, name, lbl))
+                    except Exception:
+                        continue
+
+            elif metric == "net":
+                out = subprocess.check_output(
+                    ["ss", "-tupn"], stderr=subprocess.DEVNULL, timeout=1.5
+                ).decode("utf-8", "ignore")
+                counts = {}  # pid -> [count, name]
+                for line in out.splitlines():
+                    for m in re.finditer(r'\("([^"]+)",pid=(\d+),', line):
+                        name, pid = m.group(1), int(m.group(2))
+                        if pid <= 1 or pid == my_pid:
+                            continue
+                        if pid in counts:
+                            counts[pid][0] += 1
+                        else:
+                            counts[pid] = [1, name]
+                for pid, (cnt, name) in counts.items():
+                    rows.append((cnt, pid, name, f"{cnt} conn" + ("s" if cnt != 1 else "")))
+
+            elif metric in ("gpu_usage", "gpu_vram", "gpu_enc", "gpu_dec"):
+                now = time.monotonic()
+                drm = _scan_drm_fdinfo()
+                for pid, info in drm.items():
+                    if metric == "gpu_vram":
+                        vk = info["vram_kb"]
+                        if vk > 0:
+                            rows.append((vk, pid, info["name"], _fmt_mem_kb(vk)))
+                    else:
+                        ekey = "gfx_ns" if metric == "gpu_usage" else ("enc_ns" if metric == "gpu_enc" else "dec_ns")
+                        cur_ns = info[ekey]
+                        pkey = (pid, ekey)
+                        prev = _prev_proc_drm.get(pkey)
+                        _prev_proc_drm[pkey] = (now, cur_ns)
+                        pct = 0.0
+                        if prev and (now - prev[0]) > 0.1:
+                            dt_ns = (now - prev[0]) * 1e9
+                            pct = max(0.0, min(100.0, 100.0 * max(0, cur_ns - prev[1]) / dt_ns))
+                        if pct >= 0.1:
+                            rows.append((pct + 1e6, pid, info["name"], f"{pct:.1f}%"))
+                        elif cur_ns > 0 or info["vram_kb"] > 0:
+                            rows.append((float(info["vram_kb"]), pid, info["name"], f"0.0% · {_fmt_mem_kb(info['vram_kb'])}"))
+        except Exception:
+            pass
+
+    rows.sort(key=lambda x: x[0], reverse=True)
+    procs = [
+        {"pid": pid, "name": name[:28], "val": val_str, "sub": f"PID {pid}"}
+        for _, pid, name, val_str in rows[:15]
+    ]
+    return {"metric": metric, "procs": procs}
+
+
+def kill_process_by_pid(pid):
+    """Safely terminate a process by PID (never kills init or ipad_streamdeck itself)."""
+    try:
+        pid = int(pid)
+    except Exception:
+        return False
+    if pid <= 1 or pid == os.getpid():
+        return False
+    if IS_WINDOWS:
+        subprocess.run(["taskkill", "/PID", str(pid), "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        return True
+    try:
+        import signal
+        os.kill(pid, signal.SIGTERM)
+        def _force_if_alive(p=pid):
+            time.sleep(0.6)
+            try:
+                os.kill(p, 0)
+                os.kill(p, signal.SIGKILL)
+            except OSError:
+                pass
+        threading.Thread(target=_force_if_alive, daemon=True).start()
+        return True
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Action Runner
 # ---------------------------------------------------------------------------
 def get_lan_ip():
@@ -1494,11 +1767,39 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         if path in ("/", "/index.html"):
+            self._send_html(HOME_HTML)
+        elif path in ("/deck", "/deck/"):
             self._send_html(IPAD_HTML)
+        elif path == "/api/hub/status":
+            self._send_json({
+                "ipadConnected": bool(USB_BRIDGE is not None and getattr(USB_BRIDGE, "connected", False)),
+                "transport": (getattr(USB_BRIDGE, "transport", "") if USB_BRIDGE is not None else ""),
+                "opendeckConnected": bool(OPENDECK.connected),
+                "matterOnline": smart_home.is_matter_online(),
+            })
         elif path in ("/studio", "/editor", "/studio/"):
             self._send_html(STUDIO_HTML)
         elif path in ("/smarthome", "/smarthome/"):
             self._send_html(SMARTHOME_HTML)
+        elif path in ("/settings", "/settings/"):
+            self._send_html(SETTINGS_HTML)
+        elif path == "/api/ipad/settings":
+            cfg = load_config()
+            st = dict(cfg.get("ipadSettings") or {})
+            od = cfg.get("opendeck") or {}
+            st.setdefault("showTopBar", True)
+            st.setdefault("showBattery", True)
+            st.setdefault("showClockBtn", True)
+            st.setdefault("showVolumeBar", True)
+            st.setdefault("showTabBar", True)
+            st.setdefault("showControlsBtn", True)
+            st.setdefault("showSmartHomeBtn", True)
+            st.setdefault("keepAwake", True)
+            st.setdefault("brightness", (cfg.get("theme") or {}).get("brightness", 100))
+            st.setdefault("ciderQueueLimit", 50)
+            st["odCols"] = int(od.get("columns", 5))
+            st["odRows"] = int(od.get("rows", 3))
+            self._send_json(st)
         elif path == "/api/smarthome/status":
             st = smart_home.get_public_config()
             st["lan_url"] = f"http://{get_lan_ip()}:{PORT}/smarthome"
@@ -1771,7 +2072,7 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     def _on_art(ak, raw):
                         if USB_BRIDGE is not None and raw:
                             USB_BRIDGE.push_asset_img("cqart:" + ak, raw)
-                    q = CIDER_NP.get_queue(limit=15, on_art_ready=_on_art)
+                    q = CIDER_NP.get_queue(limit=int((load_config().get("ipadSettings") or {}).get("ciderQueueLimit", 50)), on_art_ready=_on_art)
                     if USB_BRIDGE is not None:
                         USB_BRIDGE.push_cider_queue(q)
                 threading.Thread(target=_push_q, daemon=True).start()
@@ -1786,6 +2087,29 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 if USB_BRIDGE is not None:
                     USB_BRIDGE.push_open_overlay(2)
                 self._send_json({"ok": True})
+
+            elif path == "/api/ipad/settings":
+                body = self._read_json_body()
+                cfg = load_config()
+                st = dict(cfg.get("ipadSettings") or {})
+                for k in ("showTopBar", "showBattery", "showClockBtn", "showVolumeBar", "showTabBar", "showControlsBtn", "showSmartHomeBtn", "keepAwake"):
+                    if k in body:
+                        st[k] = bool(body[k])
+                if "brightness" in body:
+                    st["brightness"] = max(10, min(100, int(body["brightness"])))
+                    cfg.setdefault("theme", {})["brightness"] = st["brightness"]
+                if "ciderQueueLimit" in body:
+                    st["ciderQueueLimit"] = max(5, min(200, int(body["ciderQueueLimit"])))
+                if "odCols" in body:
+                    cfg.setdefault("opendeck", {})["columns"] = max(2, min(8, int(body["odCols"])))
+                if "odRows" in body:
+                    cfg.setdefault("opendeck", {})["rows"] = max(1, min(6, int(body["odRows"])))
+                cfg["ipadSettings"] = st
+                save_config(cfg)
+                OPENDECK.sync_device_from_config(cfg)
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_config()
+                self._send_json({"ok": True, "settings": st})
 
             elif path == "/api/smarthome/sync/govee":
                 body = self._read_json_body()
@@ -1804,6 +2128,19 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
             elif path == "/api/smarthome/sync/homeassistant":
                 body = self._read_json_body()
                 ok, msg, devs = smart_home.sync_homeassistant(body.get("url"), body.get("token"))
+                if ok and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                self._send_json({"ok": ok, "message": msg, "devices": devs})
+
+            elif path == "/api/smarthome/matter/pair":
+                body = self._read_json_body()
+                ok, msg, devs = smart_home.pair_matter(body.get("code"), body.get("name"))
+                if ok and USB_BRIDGE is not None:
+                    USB_BRIDGE.push_widgets()
+                self._send_json({"ok": ok, "message": msg, "devices": devs})
+
+            elif path == "/api/smarthome/sync/matter":
+                ok, msg, devs = smart_home.sync_matter()
                 if ok and USB_BRIDGE is not None:
                     USB_BRIDGE.push_widgets()
                 self._send_json({"ok": ok, "message": msg, "devices": devs})
@@ -1833,6 +2170,11 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 ok, msg = smart_home.control_device(body.get("device_id", ""), body.get("action", "on"), body.get("value"))
                 self._send_json({"ok": ok, "message": msg})
+
+            elif path == "/api/smarthome/all":
+                body = self._read_json_body()
+                ok, msg, res = smart_home.control_all(body.get("action", "on"))
+                self._send_json({"ok": ok, "message": msg, "results": res})
 
             elif path == "/api/smarthome/automations":
                 body = self._read_json_body()
@@ -2479,7 +2821,7 @@ def _init_usb_bridge():
             def _on_art(ak, raw):
                 if USB_BRIDGE is not None and raw:
                     USB_BRIDGE.push_asset_img("cqart:" + ak, raw)
-            q = CIDER_NP.get_queue(limit=15, on_art_ready=_on_art)
+            q = CIDER_NP.get_queue(limit=int((load_config().get("ipadSettings") or {}).get("ciderQueueLimit", 50)), on_art_ready=_on_art)
             if USB_BRIDGE is not None:
                 USB_BRIDGE.push_cider_queue(q)
         threading.Thread(target=_run, daemon=True).start()
@@ -2488,7 +2830,9 @@ def _init_usb_bridge():
         def _do():
             if not isinstance(cmd_dict, dict):
                 return
-            if cmd_dict.get("run"):
+            if cmd_dict.get("all"):
+                smart_home.control_all(cmd_dict["all"])
+            elif cmd_dict.get("run"):
                 smart_home.run_automation(cmd_dict["run"], force=True)
             elif cmd_dict.get("device_id"):
                 smart_home.control_device(cmd_dict["device_id"], cmd_dict.get("action", "on"), cmd_dict.get("value"))
@@ -2518,6 +2862,8 @@ def _init_usb_bridge():
         "on_clipboard_select": _on_clipboard_select,
         "on_cider_jump": _on_cider_jump,
         "on_smarthome_cmd": _on_smarthome_cmd,
+        "get_mon_detail": get_top_processes_for_metric,
+        "on_kill_proc": kill_process_by_pid,
     })
     USB_BRIDGE.start()
 

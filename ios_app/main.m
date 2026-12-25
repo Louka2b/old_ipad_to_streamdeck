@@ -36,6 +36,7 @@
 #define MSG_CIDER_QUEUE      0x0B
 #define MSG_OPEN_OVERLAY     0x0C
 #define MSG_OD_BATCH         0x0D
+#define MSG_MON_DETAIL       0x0E
 #define OD_IMG_CACHE_MAX     160
 
 static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
@@ -68,6 +69,8 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_HAVE_ASSETS      0x21
 #define MSG_ACTIVE_TAB       0x22
 #define MSG_SMARTHOME_CMD    0x23
+#define MSG_MON_SELECT       0x24
+#define MSG_KILL_PROC        0x25
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -451,6 +454,8 @@ static inline int hexNibble(unichar c) {
 }
 - (id)initWithFrame:(CGRect)frame color:(UIColor *)color bgColor:(UIColor *)bg;
 - (void)pushValue:(float)pct;
+- (void)setLineColor:(UIColor *)color;
+- (void)copyHistoryFrom:(SparklineView *)other;
 @end
 
 @implementation SparklineView
@@ -476,6 +481,32 @@ static inline int hexNibble(unichar c) {
     [_lineColor release];
     [_fillColor release];
     [super dealloc];
+}
+
+- (void)setLineColor:(UIColor *)color {
+    if (!color) return;
+    [_lineColor release];
+    _lineColor = [color retain];
+    CGFloat r = 0.2f, g = 0.5f, b = 1.0f, a = 1.0f;
+    if ([color respondsToSelector:@selector(getRed:green:blue:alpha:)]) {
+        [color getRed:&r green:&g blue:&b alpha:&a];
+    }
+    [_fillColor release];
+    _fillColor = [[UIColor colorWithRed:r green:g blue:b alpha:0.22f] retain];
+    [self setNeedsDisplay];
+}
+
+- (void)copyHistoryFrom:(SparklineView *)other {
+    if (!other) {
+        _count = 0;
+        [self setNeedsDisplay];
+        return;
+    }
+    _count = other->_count;
+    for (int i = 0; i < SPARK_MAX; i++) {
+        _vals[i] = other->_vals[i];
+    }
+    [self setNeedsDisplay];
 }
 
 - (void)pushValue:(float)pct {
@@ -829,6 +860,20 @@ static UIImage *sharedColorWheelImage(int dim) {
     NSMutableArray *_smartHomeCmds;
     NSMutableArray *_smartHomeBrightDevIds;
     NSMutableDictionary *_smartHomeBrightLabels;
+
+    // Full-Screen Monitoring Detail Overlay (Left: Curve, Right: Top Apps + Quit)
+    UIView *_monDetailOverlay;
+    UIView *_monDetailAccentDot;
+    UILabel *_monDetailTitleLbl;
+    UILabel *_monDetailValLbl;
+    UILabel *_monDetailSubLbl;
+    SparklineView *_monDetailGraph;
+    UILabel *_monDetailListHdr;
+    UIScrollView *_monDetailProcScroll;
+    NSInteger _monDetailIdx;
+    NSString *_monDetailMetric;
+    UIColor *_monDetailAccent;
+    NSArray *_monDetailProcs;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
 
@@ -3730,7 +3775,287 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     }
 }
 
+- (void)buildMonDetailOverlayIfNeeded {
+    if (_monDetailOverlay) return;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    UIColor *bg = [UIColor colorWithRed:0.043f green:0.051f blue:0.075f alpha:1.0f];
+    UIColor *cardBg = [UIColor colorWithRed:0.078f green:0.094f blue:0.133f alpha:1.0f];
+
+    _monDetailOverlay = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    _monDetailOverlay.backgroundColor = bg;
+    _monDetailOverlay.opaque = YES;
+    _monDetailOverlay.hidden = YES;
+    _monDetailOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view insertSubview:_monDetailOverlay belowSubview:_dimmerView];
+    [_monDetailOverlay release];
+
+    // Top bar
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 58)];
+    hdr.backgroundColor = [UIColor colorWithRed:0.060f green:0.072f blue:0.102f alpha:1.0f];
+    hdr.opaque = YES;
+    [_monDetailOverlay addSubview:hdr];
+    [hdr release];
+
+    _monDetailAccentDot = [[UIView alloc] initWithFrame:CGRectMake(20, 21, 14, 14)];
+    _monDetailAccentDot.backgroundColor = [UIColor colorWithRed:0.25f green:0.72f blue:0.35f alpha:1.0f];
+    _monDetailAccentDot.layer.cornerRadius = 7.0f;
+    [hdr addSubview:_monDetailAccentDot];
+    [_monDetailAccentDot release];
+
+    _monDetailTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(44, 13, 460, 32)];
+    _monDetailTitleLbl.backgroundColor = hdr.backgroundColor;
+    _monDetailTitleLbl.opaque = YES;
+    _monDetailTitleLbl.font = [UIFont boldSystemFontOfSize:22.0f];
+    _monDetailTitleLbl.textColor = [UIColor whiteColor];
+    _monDetailTitleLbl.text = @"CPU";
+    [hdr addSubview:_monDetailTitleLbl];
+    [_monDetailTitleLbl release];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    closeBtn.frame = CGRectMake(w - 118, 12, 98, 34);
+    closeBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.20f blue:0.28f alpha:1.0f];
+    closeBtn.layer.cornerRadius = 10.0f;
+    closeBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [closeBtn setTitle:@"Close" forState:UIControlStateNormal];
+    [closeBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(onCloseMonDetail) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:closeBtn];
+
+    // Left pane: Live Value + Stats + Big Curve
+    CGFloat paneY = 72.0f;
+    CGFloat paneH = h - paneY - 18.0f;
+    CGFloat leftW = floorf((w - 50.0f) * 0.48f);
+    CGFloat rightX = 18.0f + leftW + 14.0f;
+    CGFloat rightW = w - rightX - 18.0f;
+
+    UIView *leftCard = [[UIView alloc] initWithFrame:CGRectMake(18, paneY, leftW, paneH)];
+    leftCard.backgroundColor = cardBg;
+    leftCard.opaque = YES;
+    leftCard.layer.cornerRadius = 16.0f;
+    leftCard.layer.borderWidth = 1.0f;
+    leftCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
+    [_monDetailOverlay addSubview:leftCard];
+    [leftCard release];
+
+    _monDetailValLbl = [[UILabel alloc] initWithFrame:CGRectMake(20, 18, leftW - 40, 56)];
+    _monDetailValLbl.backgroundColor = cardBg;
+    _monDetailValLbl.opaque = YES;
+    _monDetailValLbl.font = [UIFont boldSystemFontOfSize:48.0f];
+    _monDetailValLbl.textColor = [UIColor whiteColor];
+    _monDetailValLbl.text = @"--";
+    [leftCard addSubview:_monDetailValLbl];
+    [_monDetailValLbl release];
+
+    _monDetailSubLbl = [[UILabel alloc] initWithFrame:CGRectMake(20, 78, leftW - 40, 92)];
+    _monDetailSubLbl.backgroundColor = cardBg;
+    _monDetailSubLbl.opaque = YES;
+    _monDetailSubLbl.numberOfLines = 4;
+    _monDetailSubLbl.font = [UIFont systemFontOfSize:17.0f];
+    _monDetailSubLbl.textColor = [UIColor colorWithRed:0.65f green:0.72f blue:0.84f alpha:1.0f];
+    _monDetailSubLbl.text = @"";
+    [leftCard addSubview:_monDetailSubLbl];
+    [_monDetailSubLbl release];
+
+    CGFloat gY = 184.0f;
+    CGFloat gH = paneH - gY - 22.0f;
+    _monDetailGraph = [[SparklineView alloc] initWithFrame:CGRectMake(16, gY, leftW - 32, gH)
+                                                     color:[UIColor colorWithRed:0.25f green:0.72f blue:0.35f alpha:1.0f]
+                                                   bgColor:[UIColor colorWithRed:0.055f green:0.068f blue:0.098f alpha:1.0f]];
+    [leftCard addSubview:_monDetailGraph];
+    [_monDetailGraph release];
+
+    // Right pane: Top Apps sorted by usage + Quit button
+    UIView *rightCard = [[UIView alloc] initWithFrame:CGRectMake(rightX, paneY, rightW, paneH)];
+    rightCard.backgroundColor = cardBg;
+    rightCard.opaque = YES;
+    rightCard.layer.cornerRadius = 16.0f;
+    rightCard.layer.borderWidth = 1.0f;
+    rightCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
+    [_monDetailOverlay addSubview:rightCard];
+    [rightCard release];
+
+    _monDetailListHdr = [[UILabel alloc] initWithFrame:CGRectMake(18, 14, rightW - 36, 26)];
+    _monDetailListHdr.backgroundColor = cardBg;
+    _monDetailListHdr.opaque = YES;
+    _monDetailListHdr.font = [UIFont boldSystemFontOfSize:16.0f];
+    _monDetailListHdr.textColor = [UIColor colorWithRed:0.78f green:0.84f blue:0.94f alpha:1.0f];
+    _monDetailListHdr.text = @"Top Apps";
+    [rightCard addSubview:_monDetailListHdr];
+    [_monDetailListHdr release];
+
+    _monDetailProcScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(12, 48, rightW - 24, paneH - 60)];
+    _monDetailProcScroll.backgroundColor = cardBg;
+    _monDetailProcScroll.opaque = YES;
+    [rightCard addSubview:_monDetailProcScroll];
+    [_monDetailProcScroll release];
+}
+
+- (void)rebuildMonDetailProcsUI {
+    if (!_monDetailProcScroll) return;
+    for (UIView *v in [_monDetailProcScroll subviews]) [v removeFromSuperview];
+    CGFloat sw = _monDetailProcScroll.bounds.size.width;
+    if (![_monDetailProcs isKindOfClass:[NSArray class]] || [_monDetailProcs count] == 0) {
+        UILabel *empty = [[UILabel alloc] initWithFrame:CGRectMake(16, 120, sw - 32, 44)];
+        empty.backgroundColor = _monDetailProcScroll.backgroundColor;
+        empty.opaque = YES;
+        empty.textAlignment = NSTextAlignmentCenter;
+        empty.font = [UIFont systemFontOfSize:15.0f];
+        empty.textColor = [UIColor colorWithRed:0.52f green:0.58f blue:0.68f alpha:1.0f];
+        empty.text = @"Loading active apps...";
+        [_monDetailProcScroll addSubview:empty];
+        [empty release];
+        _monDetailProcScroll.contentSize = CGSizeMake(sw, _monDetailProcScroll.bounds.size.height);
+        return;
+    }
+
+    // 100% opaque flat rows (no cornerRadius/clipsToBounds on scrolling rows -> locked 60 FPS!)
+    UIColor *rowA = [UIColor colorWithRed:0.098f green:0.118f blue:0.165f alpha:1.0f];
+    UIColor *rowB = [UIColor colorWithRed:0.082f green:0.098f blue:0.138f alpha:1.0f];
+    UIColor *accent = _monDetailAccent ?: [UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f];
+    CGFloat rowH = 54.0f;
+    NSInteger n = (NSInteger)[_monDetailProcs count];
+
+    for (NSInteger i = 0; i < n; i++) {
+        NSDictionary *p = [_monDetailProcs objectAtIndex:i];
+        int pid = [[p objectForKey:@"pid"] intValue];
+        NSString *name = [p objectForKey:@"name"] ?: @"App";
+        NSString *val = [p objectForKey:@"val"] ?: @"";
+        NSString *sub = [p objectForKey:@"sub"] ?: @"";
+        UIColor *rbg = (i % 2 == 0) ? rowA : rowB;
+
+        UIView *row = [[UIView alloc] initWithFrame:CGRectMake(0, i * rowH, sw, rowH - 2.0f)];
+        row.backgroundColor = rbg;
+        row.opaque = YES;
+
+        UILabel *rk = [[UILabel alloc] initWithFrame:CGRectMake(10, 14, 30, 24)];
+        rk.backgroundColor = rbg;
+        rk.opaque = YES;
+        rk.font = [UIFont boldSystemFontOfSize:13.0f];
+        rk.textColor = [UIColor colorWithRed:0.48f green:0.55f blue:0.66f alpha:1.0f];
+        rk.text = [NSString stringWithFormat:@"#%d", (int)(i + 1)];
+        [row addSubview:rk];
+        [rk release];
+
+        UILabel *nl = [[UILabel alloc] initWithFrame:CGRectMake(42, 7, sw - 238, 22)];
+        nl.backgroundColor = rbg;
+        nl.opaque = YES;
+        nl.font = [UIFont boldSystemFontOfSize:15.0f];
+        nl.textColor = [UIColor whiteColor];
+        nl.text = name;
+        [row addSubview:nl];
+        [nl release];
+
+        UILabel *pl = [[UILabel alloc] initWithFrame:CGRectMake(42, 30, sw - 238, 16)];
+        pl.backgroundColor = rbg;
+        pl.opaque = YES;
+        pl.font = [UIFont systemFontOfSize:11.5f];
+        pl.textColor = [UIColor colorWithRed:0.50f green:0.56f blue:0.68f alpha:1.0f];
+        pl.text = sub;
+        [row addSubview:pl];
+        [pl release];
+
+        UILabel *vl = [[UILabel alloc] initWithFrame:CGRectMake(sw - 190, 13, 108, 26)];
+        vl.backgroundColor = rbg;
+        vl.opaque = YES;
+        vl.textAlignment = NSTextAlignmentRight;
+        vl.font = [UIFont boldSystemFontOfSize:14.0f];
+        vl.textColor = accent;
+        vl.text = val;
+        [row addSubview:vl];
+        [vl release];
+
+        UIButton *qBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        qBtn.frame = CGRectMake(sw - 74, 10, 64, 32);
+        qBtn.backgroundColor = [UIColor colorWithRed:0.72f green:0.18f blue:0.22f alpha:1.0f];
+        qBtn.layer.cornerRadius = 7.0f;
+        qBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.0f];
+        [qBtn setTitle:@"Quit" forState:UIControlStateNormal];
+        [qBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        qBtn.tag = pid;
+        [qBtn addTarget:self action:@selector(onKillProcBtn:) forControlEvents:UIControlEventTouchDown];
+        [row addSubview:qBtn];
+
+        [_monDetailProcScroll addSubview:row];
+        [row release];
+    }
+    _monDetailProcScroll.contentSize = CGSizeMake(sw, MAX(n * rowH, _monDetailProcScroll.bounds.size.height));
+}
+
+- (void)onKillProcBtn:(UIButton *)sender {
+    uint32_t pid = (uint32_t)sender.tag;
+    if (pid <= 1) return;
+    sender.backgroundColor = [UIColor colorWithRed:0.35f green:0.38f blue:0.44f alpha:1.0f];
+    [sender setTitle:@"..." forState:UIControlStateNormal];
+    uint32_t npid = htonl(pid);
+    [self sendFrameType:MSG_KILL_PROC payload:&npid length:4];
+}
+
+- (void)openMonitoringDetailForIndex:(NSInteger)btnIdx {
+    NSArray *pages = [_config objectForKey:@"pages"];
+    if (![pages isKindOfClass:[NSArray class]] || _currentPage >= (NSInteger)[pages count]) return;
+    NSArray *btns = [[pages objectAtIndex:_currentPage] objectForKey:@"buttons"];
+    if (![btns isKindOfClass:[NSArray class]] || btnIdx < 0 || btnIdx >= (NSInteger)[btns count]) return;
+    NSDictionary *btnCfg = [btns objectAtIndex:btnIdx];
+    if (![btnCfg isKindOfClass:[NSDictionary class]]) return;
+    NSString *wk = [btnCfg objectForKey:@"widget"];
+    if (![wk isKindOfClass:[NSString class]] || [wk length] == 0) return;
+
+    [self buildMonDetailOverlayIfNeeded];
+    _monDetailIdx = btnIdx;
+    [_monDetailMetric release];
+    _monDetailMetric = [wk retain];
+    [_monDetailProcs release];
+    _monDetailProcs = nil;
+
+    UIColor *accent = colorFromHex([btnCfg objectForKey:@"borderColor"], [UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f]);
+    [_monDetailAccent release];
+    _monDetailAccent = [accent retain];
+    _monDetailAccentDot.backgroundColor = accent;
+    NSString *title = [btnCfg objectForKey:@"label"] ?: wk;
+    _monDetailTitleLbl.text = title;
+    _monDetailListHdr.text = [NSString stringWithFormat:@"Top Apps — %@", title];
+
+    NSString *val = [_widgets objectForKey:wk] ?: @"--";
+    _monDetailValLbl.text = val;
+    NSString *swk = [btnCfg objectForKey:@"subWidget"];
+    NSString *sub = (swk && [_widgets objectForKey:swk]) ? [_widgets objectForKey:swk] : ([btnCfg objectForKey:@"subtitle"] ?: @"");
+    _monDetailSubLbl.text = sub;
+
+    [_monDetailGraph setLineColor:accent];
+    SparklineView *tileGraph = [_widgetGraphs objectForKey:[NSNumber numberWithInteger:btnIdx]];
+    [_monDetailGraph copyHistoryFrom:tileGraph];
+    [self rebuildMonDetailProcsUI];
+
+    _monDetailOverlay.hidden = NO;
+    [self.view bringSubviewToFront:_monDetailOverlay];
+
+    NSData *md = [wk dataUsingEncoding:NSUTF8StringEncoding];
+    [self sendFrameType:MSG_MON_SELECT payload:[md bytes] length:(uint32_t)[md length]];
+}
+
+- (void)onCloseMonDetail {
+    if (_monDetailOverlay) _monDetailOverlay.hidden = YES;
+    [_monDetailMetric release];
+    _monDetailMetric = nil;
+    [self sendFrameType:MSG_MON_SELECT payload:NULL length:0];
+}
+
 - (void)onCustomBtnTap:(UIButton *)sender {
+    NSArray *pages = [_config objectForKey:@"pages"];
+    if ([pages isKindOfClass:[NSArray class]] && _currentPage < (NSInteger)[pages count]) {
+        NSArray *btns = [[pages objectAtIndex:_currentPage] objectForKey:@"buttons"];
+        if ([btns isKindOfClass:[NSArray class]] && sender.tag >= 0 && sender.tag < (NSInteger)[btns count]) {
+            NSDictionary *bc = [btns objectAtIndex:sender.tag];
+            if ([bc isKindOfClass:[NSDictionary class]]) {
+                NSString *wk = [bc objectForKey:@"widget"];
+                if ([wk isKindOfClass:[NSString class]] && [wk length] > 0) {
+                    [self openMonitoringDetailForIndex:sender.tag];
+                    return;
+                }
+            }
+        }
+    }
     uint8_t payload[2] = { (uint8_t)_currentPage, (uint8_t)sender.tag };
     [self sendFrameType:MSG_TRIGGER payload:payload length:2];
 }
@@ -3948,6 +4273,16 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
                         UILabel *slbl = [_widgetSubLabels objectForKey:k];
                         if (sval && slbl && ![slbl.text isEqualToString:sval]) slbl.text = sval;
                     }
+                    if (_monDetailOverlay && !_monDetailOverlay.hidden && [k integerValue] == _monDetailIdx) {
+                        if (val && ![_monDetailValLbl.text isEqualToString:val]) _monDetailValLbl.text = val;
+                        if (swk) {
+                            NSString *sval = [_widgets objectForKey:swk];
+                            if (sval && ![_monDetailSubLbl.text isEqualToString:sval]) _monDetailSubLbl.text = sval;
+                        }
+                        NSString *gSrc = (gwk && [_widgets objectForKey:gwk]) ? [_widgets objectForKey:gwk] : val;
+                        float pct = parseWidgetPercent(gSrc);
+                        if (pct >= 0.0f && _monDetailGraph) [_monDetailGraph pushValue:pct];
+                    }
                 }
             }
         }
@@ -4143,6 +4478,21 @@ static int recv_exact(int fd, void *buf, size_t n) {
                         NSDictionary *retained = [parsed retain];
                         dispatch_async(dispatch_get_main_queue(), ^{
                             [self handleIncomingWidgets:retained];
+                            [retained release];
+                        });
+                    }
+                } else if (mtype == MSG_MON_DETAIL) {
+                    id parsed = [NSJSONSerialization JSONObjectWithData:buf options:0 error:nil];
+                    if ([parsed isKindOfClass:[NSDictionary class]]) {
+                        NSDictionary *retained = [parsed retain];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            NSString *m = [retained objectForKey:@"metric"];
+                            NSArray *procs = [retained objectForKey:@"procs"];
+                            if (_monDetailMetric && [m isKindOfClass:[NSString class]] && [m isEqualToString:_monDetailMetric]) {
+                                [_monDetailProcs release];
+                                _monDetailProcs = [procs isKindOfClass:[NSArray class]] ? [procs retain] : nil;
+                                [self rebuildMonDetailProcsUI];
+                            }
                             [retained release];
                         });
                     }
