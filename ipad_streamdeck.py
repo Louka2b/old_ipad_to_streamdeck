@@ -2595,6 +2595,19 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 threading.Thread(target=_do_screens_off, daemon=True).start()
                 self._send_json({"ok": True})
 
+            elif path == "/api/system/keepawake":
+                body = self._read_json_body()
+                act = (body.get("action") or "toggle").lower()
+                if act == "status":
+                    active = _get_keepawake_state()
+                elif act == "on":
+                    active = _set_keepawake_state(True)
+                elif act == "off":
+                    active = _set_keepawake_state(False)
+                else:
+                    active = _set_keepawake_state(not _get_keepawake_state())
+                self._send_json({"ok": True, "active": active})
+
             elif path == "/api/cider/queue_open":
                 def _push_q():
                     def _on_art(ak, raw):
@@ -2942,6 +2955,100 @@ def _list_pc_monitors():
     except Exception:
         pass
     return mons
+
+
+_keepawake_lock = threading.Lock()
+_keepawake_active = False
+_keepawake_proc = None
+_keepawake_dbus_cookies = []  # list of (dbus.Interface, cookie)
+
+
+def _get_keepawake_state():
+    with _keepawake_lock:
+        return bool(_keepawake_active)
+
+
+def _set_keepawake_state(enable):
+    global _keepawake_active, _keepawake_proc, _keepawake_dbus_cookies
+    enable = bool(enable)
+    with _keepawake_lock:
+        if enable == _keepawake_active:
+            return _keepawake_active
+        if enable:
+            if IS_WINDOWS:
+                try:
+                    import ctypes
+                    # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                    ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
+                except Exception:
+                    pass
+            else:
+                # 1) Block systemd idle + suspend + lid switch
+                if shutil.which("systemd-inhibit"):
+                    try:
+                        _keepawake_proc = subprocess.Popen(
+                            [
+                                "systemd-inhibit",
+                                "--what=idle:sleep:handle-lid-switch",
+                                "--who=iPad Stream Deck",
+                                "--why=Keep PC Awake (Caffeine)",
+                                "--mode=block",
+                                "sleep",
+                                "infinity",
+                            ],
+                            stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                    except Exception:
+                        _keepawake_proc = None
+                # 2) Also inhibit KDE Plasma / FreeDesktop ScreenSaver & PowerManagement
+                _keepawake_dbus_cookies = []
+                try:
+                    import dbus
+                    bus = dbus.SessionBus()
+                    for svc, obj_path, iface_name in (
+                        ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver"),
+                        ("org.freedesktop.PowerManagement.Inhibit", "/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit"),
+                    ):
+                        try:
+                            iface = dbus.Interface(bus.get_object(svc, obj_path), iface_name)
+                            cookie = iface.Inhibit("iPad Stream Deck", "Keep PC Awake (Caffeine)")
+                            _keepawake_dbus_cookies.append((iface, cookie))
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+            _keepawake_active = True
+            print("[KeepAwake] ENABLED (PC sleep & screen blanking inhibited)", flush=True)
+        else:
+            if IS_WINDOWS:
+                try:
+                    import ctypes
+                    # ES_CONTINUOUS (clear sleep/display requirements)
+                    ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+                except Exception:
+                    pass
+            else:
+                if _keepawake_proc is not None:
+                    try:
+                        _keepawake_proc.terminate()
+                        _keepawake_proc.wait(timeout=1.5)
+                    except Exception:
+                        try:
+                            _keepawake_proc.kill()
+                        except Exception:
+                            pass
+                    _keepawake_proc = None
+                for iface, cookie in _keepawake_dbus_cookies:
+                    try:
+                        iface.UnInhibit(cookie)
+                    except Exception:
+                        pass
+                _keepawake_dbus_cookies = []
+            _keepawake_active = False
+            print("[KeepAwake] DISABLED (normal power management restored)", flush=True)
+        return _keepawake_active
 
 
 def _set_screen_preview(target):

@@ -132,6 +132,20 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.keepawake",
+      "Name": "Keep PC Awake (Caffeine)",
+      "Icon": "icons/keepawake",
+      "Tooltip": "Empêche la mise en veille du PC et des écrans (ON / OFF)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/keepawake",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [

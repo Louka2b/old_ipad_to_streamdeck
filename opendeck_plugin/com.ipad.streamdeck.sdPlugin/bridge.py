@@ -242,6 +242,62 @@ class OpenDeckBridge:
         self._agysess_contexts = set()
         self._agysess_last_svg = None
         self._agysess_fetching = False
+        self._keepawake_contexts = set()
+        self._keepawake_active = False
+        self._keepawake_last_svg = None
+
+    def _render_keepawake_svg(self, active):
+        if active:
+            border = '<rect x="6" y="6" width="276" height="276" rx="34" fill="none" stroke="#10B981" stroke-width="6"/>'
+            steam = (
+                '<path d="M110 82 C104 66 118 58 112 42" fill="none" stroke="#34D399" stroke-width="8" stroke-linecap="round"/>'
+                '<path d="M138 78 C132 62 146 54 140 38" fill="none" stroke="#34D399" stroke-width="8" stroke-linecap="round"/>'
+                '<path d="M166 82 C160 66 174 58 168 42" fill="none" stroke="#34D399" stroke-width="8" stroke-linecap="round"/>'
+            )
+            cup_col = "#F8FAFC"
+            pill_bg = "#064E3B"
+            pill_fg = "#34D399"
+            pill_txt = "AWAKE"
+            dot = '<circle cx="94" cy="242" r="7" fill="#34D399"/>'
+            txt_x = "154"
+        else:
+            border = ""
+            steam = ""
+            cup_col = "#64748B"
+            pill_bg = "#161B26"
+            pill_fg = "#64748B"
+            pill_txt = "OFF"
+            dot = ""
+            txt_x = "144"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+            '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+            + border
+            + steam
+            + f'<path d="M84 104 H192 V158 C192 184 170 202 138 202 C106 202 84 184 84 158 Z" fill="none" stroke="{cup_col}" stroke-width="11" stroke-linejoin="round"/>'
+            + f'<path d="M192 118 H212 C226 118 234 128 234 142 C234 156 226 166 212 166 H192" fill="none" stroke="{cup_col}" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>'
+            + f'<line x1="76" y1="212" x2="204" y2="212" stroke="{cup_col}" stroke-width="9" stroke-linecap="round"/>'
+            + f'<rect x="74" y="226" width="140" height="32" rx="16" fill="{pill_bg}"/>'
+            + dot
+            + f'<text x="{txt_x}" y="249" text-anchor="middle" fill="{pill_fg}" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700" letter-spacing="1.5">{pill_txt}</text>'
+            + '</svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _sync_keepawake_badge(self, toggle=False):
+        try:
+            action = "toggle" if toggle else "status"
+            res = http_post_json("/api/system/keepawake", {"action": action}, timeout=2)
+            active = bool(res.get("active")) if isinstance(res, dict) else False
+            uri = self._render_keepawake_svg(active)
+            with self._agy_lock:
+                self._keepawake_active = active
+                self._keepawake_last_svg = uri
+                ctxs = list(self._keepawake_contexts)
+            for ctx in ctxs:
+                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+        except Exception:
+            pass
 
     def _find_agy_bin(self):
         p = shutil.which("agy")
@@ -624,6 +680,13 @@ class OpenDeckBridge:
                         if cached_svg:
                             self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
                         threading.Thread(target=self._refresh_agy_sessions_badge, daemon=True).start()
+                    elif act_a == "com.ipad.streamdeck.keepawake" and ctx:
+                        with self._agy_lock:
+                            self._keepawake_contexts.add(ctx)
+                            cached_svg = self._keepawake_last_svg
+                        if cached_svg:
+                            self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
+                        threading.Thread(target=self._sync_keepawake_badge, args=(False,), daemon=True).start()
                 elif ev == "willDisappear":
                     act_d = msg.get("action")
                     ctx = msg.get("context")
@@ -633,8 +696,18 @@ class OpenDeckBridge:
                     elif act_d == "com.ipad.streamdeck.agysessions" and ctx:
                         with self._agy_lock:
                             self._agysess_contexts.discard(ctx)
+                    elif act_d == "com.ipad.streamdeck.keepawake" and ctx:
+                        with self._agy_lock:
+                            self._keepawake_contexts.discard(ctx)
                 elif ev == "keyDown":
                     act = msg.get("action", "")
+                    if act == "com.ipad.streamdeck.keepawake":
+                        ctx = msg.get("context")
+                        if ctx:
+                            with self._agy_lock:
+                                self._keepawake_contexts.add(ctx)
+                        threading.Thread(target=self._sync_keepawake_badge, args=(True,), daemon=True).start()
+                        continue
                     if act == "com.ipad.streamdeck.agyquota":
                         ctx = msg.get("context")
                         if ctx:

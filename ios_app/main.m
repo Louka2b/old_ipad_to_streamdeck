@@ -4477,18 +4477,15 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agySlimRailBtn.hidden = !_agySidebarCollapsed;
     [_agyCollapseBtn setTitle:(_agySidebarCollapsed ? @"List" : @"Hide") forState:UIControlStateNormal];
 
-    [UIView animateWithDuration:0.08 animations:^{
-        _agyRightCard.frame = CGRectMake(rightX, py, rightW, ph);
-        _agyLogHdr.frame = CGRectMake(16, 12, rightW - 32, 24);
-        _agyWebView.frame = CGRectMake(10, 42, iw, ph - 42.0f - 58.0f);
-        _agyInputBar.frame = CGRectMake(10, ph - 52.0f, iw, 44.0f);
-        _agyInputField.frame = CGRectMake(0, 3, iw - 92.0f, 38.0f);
-        _agySendBtn.frame = CGRectMake(iw - 84.0f, 3, 84.0f, 38.0f);
-    } completion:^(BOOL finished) {
-        int ww = (int)iw;
-        NSString *js = [NSString stringWithFormat:@"document.documentElement.style.width='%dpx';document.documentElement.style.maxWidth='%dpx';document.body.style.width='%dpx';document.body.style.maxWidth='%dpx';window.scrollTo(0,window.pageYOffset);", ww, ww, ww, ww];
-        [_agyWebView stringByEvaluatingJavaScriptFromString:js];
-    }];
+    _agyRightCard.frame = CGRectMake(rightX, py, rightW, ph);
+    _agyLogHdr.frame = CGRectMake(16, 12, rightW - 32, 24);
+    _agyWebView.frame = CGRectMake(10, 42, iw, ph - 42.0f - 58.0f);
+    _agyInputBar.frame = CGRectMake(10, ph - 52.0f, iw, 44.0f);
+    _agyInputField.frame = CGRectMake(0, 3, iw - 92.0f, 38.0f);
+    _agySendBtn.frame = CGRectMake(iw - 84.0f, 3, 84.0f, 38.0f);
+    int ww = (int)iw;
+    NSString *js = [NSString stringWithFormat:@"document.documentElement.style.width='%dpx';document.documentElement.style.maxWidth='%dpx';document.body.style.width='%dpx';document.body.style.maxWidth='%dpx';window.scrollTo(0,window.pageYOffset);", ww, ww, ww, ww];
+    [_agyWebView stringByEvaluatingJavaScriptFromString:js];
 }
 
 - (void)onAgySendTap {

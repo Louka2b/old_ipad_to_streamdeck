@@ -193,6 +193,7 @@ class USBDeckBridge:
         self.active_tab = 0
         self.mon_detail_metric = ""
         self.agy_viewing_id = ""
+        self._last_agy_raw = None
         self.device_serial = None
         self._sent_app_icons = set()
         self._od_sent_hashes = OrderedDict()  # uint64 fnv1a -> True (mirrors iPad 64-entry LRU)
@@ -397,10 +398,14 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_MON_DETAIL, json.dumps(payload_dict).encode("utf-8"))
 
-    def push_agy_sessions(self, payload_dict):
+    def push_agy_sessions(self, payload_dict, force=False):
         if not self.connected or not payload_dict:
             return
-        self.send_frame(MSG_AGY_SESSIONS, json.dumps(payload_dict).encode("utf-8"))
+        raw = json.dumps(payload_dict).encode("utf-8")
+        if not force and raw == getattr(self, "_last_agy_raw", None):
+            return
+        self._last_agy_raw = raw
+        self.send_frame(MSG_AGY_SESSIONS, raw)
 
     def push_screen_frame(self, jpg_bytes):
         if not self.connected or not jpg_bytes:
@@ -411,6 +416,7 @@ class USBDeckBridge:
         self.connected = False
         self.mon_detail_metric = ""
         self.agy_viewing_id = ""
+        self._last_agy_raw = None
         if "on_screen_ctrl" in self.cb:
             try:
                 self.cb["on_screen_ctrl"]("")
@@ -581,12 +587,13 @@ class USBDeckBridge:
                 elif msg_type == MSG_AGY_SELECT:
                     cid = payload.decode("utf-8", "ignore").strip()
                     self.agy_viewing_id = cid
+                    self._last_agy_raw = None
                     if cid and "get_agy_sessions" in self.cb:
                         def _push_agy(sel=cid):
                             try:
                                 d = self.cb["get_agy_sessions"](sel)
                                 if d and self.connected and self.agy_viewing_id == sel:
-                                    self.push_agy_sessions(d)
+                                    self.push_agy_sessions(d, force=True)
                             except Exception:
                                 pass
                         threading.Thread(target=_push_agy, daemon=True).start()
