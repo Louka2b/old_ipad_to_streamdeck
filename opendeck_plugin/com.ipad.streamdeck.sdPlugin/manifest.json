@@ -202,6 +202,36 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.smarthome_toggle",
+      "Name": "Smart Home — LED Toggle",
+      "Icon": "icons/smarthome_toggle",
+      "Tooltip": "Allume / Éteint une LED ou prise Smart Home (0% CPU au repos)",
+      "PropertyInspectorPath": "pi_smarthome.html",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/smarthome_toggle",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.screenshot",
+      "Name": "Screenshot → Clipboard",
+      "Icon": "icons/screenshot",
+      "Tooltip": "Capture d'écran instantanée copiée dans le presse-papiers (0% CPU au repos)",
+      "PropertyInspectorPath": "pi_screenshot.html",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/screenshot",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [

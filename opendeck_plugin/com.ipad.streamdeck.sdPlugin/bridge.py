@@ -258,6 +258,7 @@ class OpenDeckBridge:
         self._wperf_contexts = set()
         self._wperf_mode = 0  # 0=CPU/GPU/RAM, 1=Net/Ping
         self._wperf_last_svg = None
+        self._sh_states = {}  # ctx -> bool (active)
 
     def _render_keepawake_svg(self, active):
         if active:
@@ -596,6 +597,63 @@ class OpenDeckBridge:
                 self._refresh_widget_perf()
             if has_w and (tick % 60 == 0):
                 self._refresh_widget_weather()
+
+    def _render_smarthome_svg(self, name, active, mode="toggle"):
+        def _esc(s):
+            return (s or "LED").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        label = _esc((name or "LED")[:14])
+        if active:
+            border = '<rect x="6" y="6" width="276" height="276" rx="34" fill="none" stroke="#38BDF8" stroke-width="6"/>'
+            bulb_col = "#38BDF8"
+            glow = '<circle cx="144" cy="112" r="46" fill="#0C4A6E" opacity="0.55"/>'
+            pill_bg = "#0C4A6E"
+            pill_fg = "#38BDF8"
+            pill_txt = "BLUE" if mode == "govee_scene" else "ON"
+            dot = '<circle cx="102" cy="242" r="7" fill="#38BDF8"/>'
+            txt_x = "152"
+        else:
+            border = ""
+            bulb_col = "#64748B"
+            glow = ""
+            pill_bg = "#161B26"
+            pill_fg = "#64748B"
+            pill_txt = "AMBI" if mode == "govee_scene" else "OFF"
+            dot = ""
+            txt_x = "144"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+            '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+            + border
+            + glow
+            + f'<path d="M144 62 C116 62 96 82 96 108 C96 126 106 138 116 150 L118 164 H170 L172 150 C182 138 192 126 192 108 C192 82 172 62 144 62 Z" fill="none" stroke="{bulb_col}" stroke-width="11" stroke-linejoin="round"/>'
+            + f'<line x1="122" y1="180" x2="166" y2="180" stroke="{bulb_col}" stroke-width="10" stroke-linecap="round"/>'
+            + f'<text x="144" y="212" text-anchor="middle" fill="#E2E8F0" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="700">{label}</text>'
+            + f'<rect x="74" y="226" width="140" height="32" rx="16" fill="{pill_bg}"/>'
+            + dot
+            + f'<text x="{txt_x}" y="249" text-anchor="middle" fill="{pill_fg}" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700" letter-spacing="1.5">{pill_txt}</text>'
+            + '</svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _fire_smarthome_toggle(self, ctx, settings, toggle=False):
+        st = settings or {}
+        dev_id = st.get("deviceId") or "__ALL_BOOT__"
+        dev_name = st.get("deviceName") or "LEDs"
+        mode = st.get("mode") or "toggle"
+        try:
+            if toggle:
+                res = http_post_json("/api/smarthome/quick_toggle", {"deviceId": dev_id, "mode": mode}, timeout=6)
+                active = bool(res.get("active")) if isinstance(res, dict) else False
+                if isinstance(res, dict) and res.get("name"):
+                    dev_name = res["name"]
+            else:
+                active = bool(self._sh_states.get(ctx, False))
+            self._sh_states[ctx] = active
+            uri = self._render_smarthome_svg(dev_name, active, mode)
+            if ctx:
+                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+        except Exception:
+            pass
 
     def _find_agy_bin(self):
         p = shutil.which("agy")
@@ -1011,6 +1069,13 @@ class OpenDeckBridge:
                         if cached_svg:
                             self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
                         threading.Thread(target=self._refresh_widget_perf, args=(True,), daemon=True).start()
+                    elif act_a == "com.ipad.streamdeck.smarthome_toggle" and ctx:
+                        st = ((msg.get("payload") or {}).get("settings") or {})
+                        threading.Thread(target=self._fire_smarthome_toggle, args=(ctx, st, False), daemon=True).start()
+                elif ev == "didReceiveSettings":
+                    if msg.get("action") == "com.ipad.streamdeck.smarthome_toggle" and msg.get("context"):
+                        st = ((msg.get("payload") or {}).get("settings") or {})
+                        threading.Thread(target=self._fire_smarthome_toggle, args=(msg.get("context"), st, False), daemon=True).start()
                 elif ev == "willDisappear":
                     act_d = msg.get("action")
                     ctx = msg.get("context")
@@ -1080,6 +1145,21 @@ class OpenDeckBridge:
                             except Exception:
                                 pass
                         threading.Thread(target=_open_scr, daemon=True).start()
+                        continue
+                    if act == "com.ipad.streamdeck.smarthome_toggle":
+                        ctx = msg.get("context")
+                        st = ((msg.get("payload") or {}).get("settings") or {})
+                        threading.Thread(target=self._fire_smarthome_toggle, args=(ctx, st, True), daemon=True).start()
+                        continue
+                    if act == "com.ipad.streamdeck.screenshot":
+                        st = ((msg.get("payload") or {}).get("settings") or {})
+                        mode = st.get("mode") or "region"
+                        def _do_ss(m=mode):
+                            try:
+                                http_post_json("/api/system/screenshot", {"mode": m}, timeout=2)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_do_ss, daemon=True).start()
                         continue
                     ep = {
                         "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",

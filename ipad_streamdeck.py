@@ -2621,18 +2621,39 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     active = _set_sunshine_state(not _get_sunshine_state())
                 self._send_json({"ok": True, "active": active})
 
-            elif path == "/api/system/sunshine":
+            elif path == "/api/system/screenshot":
                 body = self._read_json_body()
-                act = (body.get("action") or "toggle").lower()
-                if act == "status":
-                    active = _get_sunshine_state()
-                elif act == "on":
-                    active = _set_sunshine_state(True)
-                elif act == "off":
-                    active = _set_sunshine_state(False)
-                else:
-                    active = _set_sunshine_state(not _get_sunshine_state())
-                self._send_json({"ok": True, "active": active})
+                mode = (body.get("mode") or "region").lower()
+                def _do_screenshot(m=mode):
+                    if IS_WINDOWS:
+                        try:
+                            import ctypes
+                            # Win+Shift+S -> Windows Snipping Tool to clipboard
+                            u32 = ctypes.windll.user32
+                            u32.keybd_event(0x5B, 0, 0, 0)
+                            u32.keybd_event(0x10, 0, 0, 0)
+                            u32.keybd_event(0x53, 0, 0, 0)
+                            u32.keybd_event(0x53, 0, 2, 0)
+                            u32.keybd_event(0x10, 0, 2, 0)
+                            u32.keybd_event(0x5B, 0, 2, 0)
+                        except Exception:
+                            pass
+                        return
+                    if shutil.which("spectacle"):
+                        flag = {"region": "-r", "active": "-a", "monitor": "-m", "full": "-f"}.get(m, "-r")
+                        subprocess.Popen(
+                            ["spectacle", flag, "-b", "-n", "-c"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        )
+                threading.Thread(target=_do_screenshot, daemon=True).start()
+                self._send_json({"ok": True})
+
+            elif path == "/api/smarthome/quick_toggle":
+                body = self._read_json_body()
+                dev_id = (body.get("deviceId") or "__ALL_BOOT__").strip()
+                mode = (body.get("mode") or "toggle").strip()
+                res = _smarthome_quick_toggle(dev_id, mode)
+                self._send_json(res)
 
             elif path == "/api/system/sunshine":
                 body = self._read_json_body()
@@ -3561,6 +3582,42 @@ def _set_sunshine_state(enable):
                 if not _get_sunshine_state():
                     return False
         return _get_sunshine_state()
+
+
+_sh_quick_states = {}  # key -> bool
+
+
+def _smarthome_quick_toggle(dev_id, mode="toggle"):
+    """Toggle a Smart Home device (or ALL Boot/Shutdown) with 0% idle CPU."""
+    key = f"{dev_id}:{mode}"
+    cur = bool(_sh_quick_states.get(key, False))
+    nxt = not cur
+    _sh_quick_states[key] = nxt
+    try:
+        if dev_id == "__ALL_BOOT__":
+            ev = "boot" if nxt else "shutdown"
+            threading.Thread(target=smart_home.run_event, args=(ev,), daemon=True).start()
+            return {"ok": True, "active": nxt, "name": "All LEDs"}
+        cfg = smart_home.load_smarthome_config()
+        dev = next((d for d in (cfg.get("devices") or []) if d.get("id") == dev_id), None)
+        name = (dev.get("name") if dev else "") or "LED"
+        if not dev:
+            return {"ok": False, "active": nxt, "name": name}
+        if mode == "govee_scene" and dev.get("provider") == "govee":
+            if nxt:
+                # Light Blue + ON
+                threading.Thread(target=smart_home.control_device, args=(dev_id, "on", None), daemon=True).start()
+                threading.Thread(target=smart_home.control_device, args=(dev_id, "color", "#38BDF8"), daemon=True).start()
+            else:
+                # Ambilight / video mode
+                threading.Thread(target=smart_home.control_device, args=(dev_id, "ambilight", None), daemon=True).start()
+        else:
+            act = "on" if nxt else "off"
+            threading.Thread(target=smart_home.control_device, args=(dev_id, act, None), daemon=True).start()
+        return {"ok": True, "active": nxt, "name": name}
+    except Exception as ex:
+        print("[SmartHome-Toggle] err:", ex, flush=True)
+        return {"ok": False, "active": nxt, "name": "LED"}
 
 
 def _set_screen_preview(target):

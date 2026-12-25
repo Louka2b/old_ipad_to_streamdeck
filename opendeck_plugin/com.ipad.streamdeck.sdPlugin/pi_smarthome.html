@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Smart Home / LED Settings</title>
+<style>
+  body {
+    margin: 0; padding: 12px; background: #1e1e24; color: #e5e7eb;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+  }
+  label { display: block; color: #9ca3af; font-size: 11.5px; margin: 10px 0 5px; font-weight: 600; }
+  label:first-of-type { margin-top: 0; }
+  select {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    background: #111318; color: #f3f4f6; border: 1px solid #374151;
+    font-size: 13px; outline: none;
+  }
+  select:focus { border-color: #38bdf8; }
+  .hint { margin-top: 8px; color: #6b7280; font-size: 11px; line-height: 1.4; }
+</style>
+</head>
+<body>
+  <label for="devSel">Appareil / LED</label>
+  <select id="devSel">
+    <option value="__ALL_BOOT__">PC Boot / Shutdown (All)</option>
+  </select>
+
+  <label for="modeSel">Action au clic</label>
+  <select id="modeSel">
+    <option value="toggle">Toggle ON / OFF</option>
+    <option value="govee_scene">Govee : Bleu clair ↔ Ambilight</option>
+  </select>
+
+  <div class="hint">0% CPU au repos. Choisis l'appareil (ex. led bureaux, TV Backlight 3 Lite) ou toutes tes LEDs.</div>
+
+<script>
+let ws = null;
+let uuid = '';
+let currentSettings = { deviceId: '__ALL_BOOT__', deviceName: 'All LEDs', mode: 'toggle' };
+
+function saveSettings() {
+  const devSel = document.getElementById('devSel');
+  const modeSel = document.getElementById('modeSel');
+  const opt = devSel.options[devSel.selectedIndex];
+  currentSettings = {
+    deviceId: devSel.value,
+    deviceName: opt ? opt.textContent : 'LED',
+    mode: modeSel.value
+  };
+  if (ws && ws.readyState === 1 && uuid) {
+    ws.send(JSON.stringify({ event: 'setSettings', context: uuid, payload: currentSettings }));
+  }
+}
+
+document.getElementById('devSel').addEventListener('change', saveSettings);
+document.getElementById('modeSel').addEventListener('change', saveSettings);
+
+async function loadDevices() {
+  try {
+    const r = await fetch('http://127.0.0.1:8765/api/smarthome/status');
+    const data = await r.json();
+    const devs = (data.devices || []).filter(d => !d.hidden);
+    const sel = document.getElementById('devSel');
+    sel.innerHTML = '';
+    const allOpt = document.createElement('option');
+    allOpt.value = '__ALL_BOOT__';
+    allOpt.textContent = 'All LEDs (Boot/Off)';
+    sel.appendChild(allOpt);
+    devs.forEach(d => {
+      const opt = document.createElement('option');
+      opt.value = d.id;
+      opt.textContent = d.name || d.id;
+      sel.appendChild(opt);
+    });
+    if (currentSettings.deviceId) sel.value = currentSettings.deviceId;
+    if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+  } catch (e) {}
+}
+
+function connectElgatoStreamDeckSocket(inPort, inPropertyInspectorUUID, inRegisterEvent, inInfo, inActionInfo) {
+  uuid = inPropertyInspectorUUID;
+  try {
+    const info = JSON.parse(inActionInfo || '{}');
+    const st = (info.payload && info.payload.settings) ? info.payload.settings : {};
+    if (st.deviceId) currentSettings.deviceId = st.deviceId;
+    if (st.deviceName) currentSettings.deviceName = st.deviceName;
+    if (st.mode) {
+      currentSettings.mode = st.mode;
+      document.getElementById('modeSel').value = st.mode;
+    }
+  } catch (e) {}
+
+  ws = new WebSocket('ws://127.0.0.1:' + inPort);
+  ws.onopen = function() {
+    ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inPropertyInspectorUUID }));
+    ws.send(JSON.stringify({ event: 'getSettings', context: inPropertyInspectorUUID }));
+  };
+  ws.onmessage = function(ev) {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.event === 'didReceiveSettings' && msg.payload && msg.payload.settings) {
+        const st = msg.payload.settings;
+        if (st.deviceId) currentSettings.deviceId = st.deviceId;
+        if (st.deviceName) currentSettings.deviceName = st.deviceName;
+        if (st.mode) {
+          currentSettings.mode = st.mode;
+          document.getElementById('modeSel').value = st.mode;
+        }
+        const sel = document.getElementById('devSel');
+        if (currentSettings.deviceId) sel.value = currentSettings.deviceId;
+      }
+    } catch (e) {}
+  };
+  loadDevices();
+}
+</script>
+</body>
+</html>
