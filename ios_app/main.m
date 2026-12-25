@@ -881,11 +881,15 @@ static UIImage *sharedColorWheelImage(int dim) {
 
     // Full-Screen Antigravity Local Sessions Viewer (Markdown + Live Input)
     UIView *_agyOverlay;
+    UIView *_agyLeftCard;
+    UIButton *_agySlimRailBtn;
+    UIButton *_agyCollapseBtn;
     UIView *_agyRightCard;
     UIScrollView *_agySessScroll;
     UIWebView *_agyWebView;
     UIView *_agyInputBar;
     UITextField *_agyInputField;
+    UIButton *_agySendBtn;
     UILabel *_agyLogHdr;
     UIButton *_agyStopBtn;
     NSArray *_agySessions;
@@ -894,6 +898,7 @@ static UIImage *sharedColorWheelImage(int dim) {
     NSString *_agyMenuTitle;
     BOOL _agyMenuIsPinned;
     BOOL _agyMenuIsActive;
+    BOOL _agySidebarCollapsed;
     uint64_t _agyLastHtmlHash;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
@@ -1869,8 +1874,8 @@ static void registerBundledFontsOnce(void) {
 
     if (_agyOverlay && !_agyOverlay.hidden && _agyRightCard) {
         CGFloat py = 72.0f;
-        CGFloat leftW = 344.0f;
-        CGFloat rightX = 18.0f + leftW + 14.0f;
+        CGFloat leftW = _agySidebarCollapsed ? 40.0f : 344.0f;
+        CGFloat rightX = 18.0f + leftW + 12.0f;
         CGFloat rightW = w - rightX - 18.0f;
         CGFloat newH = h - py - kbH - 8.0f;
         if (newH < 180.0f) newH = 180.0f;
@@ -1879,8 +1884,11 @@ static void registerBundledFontsOnce(void) {
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                          animations:^{
             _agyRightCard.frame = CGRectMake(rightX, py, rightW, newH);
+            _agyLogHdr.frame = CGRectMake(16, 12, rightW - 32, 24);
             _agyWebView.frame = CGRectMake(10, 42, rightW - 20, newH - 42.0f - 58.0f);
             _agyInputBar.frame = CGRectMake(10, newH - 52.0f, rightW - 20, 44.0f);
+            _agyInputField.frame = CGRectMake(0, 3, rightW - 20 - 92.0f, 38.0f);
+            _agySendBtn.frame = CGRectMake(rightW - 20 - 84.0f, 3, 84.0f, 38.0f);
         } completion:nil];
         return;
     }
@@ -1910,16 +1918,19 @@ static void registerBundledFontsOnce(void) {
     if (_agyOverlay && !_agyOverlay.hidden && _agyRightCard) {
         CGFloat py = 72.0f;
         CGFloat ph = h - py - 18.0f;
-        CGFloat leftW = 344.0f;
-        CGFloat rightX = 18.0f + leftW + 14.0f;
+        CGFloat leftW = _agySidebarCollapsed ? 40.0f : 344.0f;
+        CGFloat rightX = 18.0f + leftW + 12.0f;
         CGFloat rightW = w - rightX - 18.0f;
         [UIView animateWithDuration:dur
                               delay:0.0
                             options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
                          animations:^{
             _agyRightCard.frame = CGRectMake(rightX, py, rightW, ph);
+            _agyLogHdr.frame = CGRectMake(16, 12, rightW - 32, 24);
             _agyWebView.frame = CGRectMake(10, 42, rightW - 20, ph - 42.0f - 58.0f);
             _agyInputBar.frame = CGRectMake(10, ph - 52.0f, rightW - 20, 44.0f);
+            _agyInputField.frame = CGRectMake(0, 3, rightW - 20 - 92.0f, 38.0f);
+            _agySendBtn.frame = CGRectMake(rightW - 20 - 84.0f, 3, 84.0f, 38.0f);
         } completion:nil];
     }
 
@@ -4126,7 +4137,17 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_agyOverlay addSubview:hdr];
     [hdr release];
 
-    UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(20, 13, 460, 32)];
+    _agyCollapseBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _agyCollapseBtn.frame = CGRectMake(16, 12, 38, 34);
+    _agyCollapseBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.18f blue:0.26f alpha:1.0f];
+    _agyCollapseBtn.layer.cornerRadius = 9.0f;
+    _agyCollapseBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
+    [_agyCollapseBtn setTitle:@"◀" forState:UIControlStateNormal];
+    [_agyCollapseBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_agyCollapseBtn addTarget:self action:@selector(onToggleAgySidebar) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:_agyCollapseBtn];
+
+    UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(64, 13, 420, 32)];
     tl.backgroundColor = hdr.backgroundColor;
     tl.opaque = YES;
     tl.font = [UIFont boldSystemFontOfSize:21.0f];
@@ -4167,23 +4188,37 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     CGFloat py = 72.0f;
     CGFloat ph = h - py - 18.0f;
     CGFloat leftW = 344.0f;
-    CGFloat rightX = 18.0f + leftW + 14.0f;
+    CGFloat rightX = 18.0f + leftW + 12.0f;
     CGFloat rightW = w - rightX - 18.0f;
 
-    UIView *leftCard = [[UIView alloc] initWithFrame:CGRectMake(18, py, leftW, ph)];
-    leftCard.backgroundColor = cardBg;
-    leftCard.opaque = YES;
-    leftCard.layer.cornerRadius = 14.0f;
-    leftCard.layer.borderWidth = 1.0f;
-    leftCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
-    [_agyOverlay addSubview:leftCard];
-    [leftCard release];
+    _agyLeftCard = [[UIView alloc] initWithFrame:CGRectMake(18, py, leftW, ph)];
+    _agyLeftCard.backgroundColor = cardBg;
+    _agyLeftCard.opaque = YES;
+    _agyLeftCard.layer.cornerRadius = 14.0f;
+    _agyLeftCard.layer.borderWidth = 1.0f;
+    _agyLeftCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
+    [_agyOverlay addSubview:_agyLeftCard];
+    [_agyLeftCard release];
 
     _agySessScroll = [[UIScrollView alloc] initWithFrame:CGRectMake(8, 10, leftW - 16, ph - 20)];
     _agySessScroll.backgroundColor = cardBg;
     _agySessScroll.opaque = YES;
-    [leftCard addSubview:_agySessScroll];
+    [_agyLeftCard addSubview:_agySessScroll];
     [_agySessScroll release];
+
+    // Slim left rail shown when sidebar is collapsed -> tap to expand!
+    _agySlimRailBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _agySlimRailBtn.frame = CGRectMake(18, py, 40, ph);
+    _agySlimRailBtn.backgroundColor = cardBg;
+    _agySlimRailBtn.layer.cornerRadius = 12.0f;
+    _agySlimRailBtn.layer.borderWidth = 1.0f;
+    _agySlimRailBtn.layer.borderColor = [UIColor colorWithRed:0.18f green:0.24f blue:0.35f alpha:1.0f].CGColor;
+    _agySlimRailBtn.titleLabel.font = [UIFont boldSystemFontOfSize:18.0f];
+    [_agySlimRailBtn setTitle:@"▶" forState:UIControlStateNormal];
+    [_agySlimRailBtn setTitleColor:[UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f] forState:UIControlStateNormal];
+    _agySlimRailBtn.hidden = YES;
+    [_agySlimRailBtn addTarget:self action:@selector(onToggleAgySidebar) forControlEvents:UIControlEventTouchDown];
+    [_agyOverlay addSubview:_agySlimRailBtn];
 
     _agyRightCard = [[UIView alloc] initWithFrame:CGRectMake(rightX, py, rightW, ph)];
     _agyRightCard.backgroundColor = cardBg;
@@ -4229,20 +4264,45 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_agyInputBar addSubview:_agyInputField];
     [_agyInputField release];
 
-    UIButton *sendB = [UIButton buttonWithType:UIButtonTypeCustom];
-    sendB.frame = CGRectMake(iw - 84.0f, 3, 84.0f, 38.0f);
-    sendB.backgroundColor = [UIColor colorWithRed:0.18f green:0.48f blue:0.94f alpha:1.0f];
-    sendB.layer.cornerRadius = 9.0f;
-    sendB.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
-    [sendB setTitle:@"Send" forState:UIControlStateNormal];
-    [sendB setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-    [sendB addTarget:self action:@selector(onAgySendTap) forControlEvents:UIControlEventTouchUpInside];
-    [_agyInputBar addSubview:sendB];
+    _agySendBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _agySendBtn.frame = CGRectMake(iw - 84.0f, 3, 84.0f, 38.0f);
+    _agySendBtn.backgroundColor = [UIColor colorWithRed:0.18f green:0.48f blue:0.94f alpha:1.0f];
+    _agySendBtn.layer.cornerRadius = 9.0f;
+    _agySendBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [_agySendBtn setTitle:@"Send" forState:UIControlStateNormal];
+    [_agySendBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_agySendBtn addTarget:self action:@selector(onAgySendTap) forControlEvents:UIControlEventTouchUpInside];
+    [_agyInputBar addSubview:_agySendBtn];
 
     [[NSNotificationCenter defaultCenter] removeObserver:self name:UIKeyboardWillShowNotification object:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:UIKeyboardWillHideNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+}
+
+- (void)onToggleAgySidebar {
+    _agySidebarCollapsed = !_agySidebarCollapsed;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+    CGFloat py = 72.0f;
+    CGFloat ph = h - py - 18.0f;
+    CGFloat leftW = _agySidebarCollapsed ? 40.0f : 344.0f;
+    CGFloat rightX = 18.0f + leftW + 12.0f;
+    CGFloat rightW = w - rightX - 18.0f;
+    CGFloat iw = rightW - 20.0f;
+
+    _agyLeftCard.hidden = _agySidebarCollapsed;
+    _agySlimRailBtn.hidden = !_agySidebarCollapsed;
+    [_agyCollapseBtn setTitle:(_agySidebarCollapsed ? @"▶" : @"◀") forState:UIControlStateNormal];
+
+    [UIView animateWithDuration:0.18 animations:^{
+        _agyRightCard.frame = CGRectMake(rightX, py, rightW, ph);
+        _agyLogHdr.frame = CGRectMake(16, 12, rightW - 32, 24);
+        _agyWebView.frame = CGRectMake(10, 42, iw, ph - 42.0f - 58.0f);
+        _agyInputBar.frame = CGRectMake(10, ph - 52.0f, iw, 44.0f);
+        _agyInputField.frame = CGRectMake(0, 3, iw - 92.0f, 38.0f);
+        _agySendBtn.frame = CGRectMake(iw - 84.0f, 3, 84.0f, 38.0f);
+    }];
 }
 
 - (void)onAgySendTap {
