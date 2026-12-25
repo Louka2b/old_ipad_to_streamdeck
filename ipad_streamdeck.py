@@ -2868,35 +2868,100 @@ def _set_screen_preview(target):
         _scr_cond.notify_all()
 
 
+def _kwin_capture_screen(kwin_iface, target):
+    """Fast (~16-22ms) in-memory KDE Plasma Wayland capture via org.kde.KWin.ScreenShot2."""
+    import dbus
+    r_fd, w_fd = os.pipe()
+    try:
+        opts = {"include-cursor": dbus.Boolean(True)}
+        if target and target.upper() != "ALL":
+            res = kwin_iface.CaptureScreen(target, opts, dbus.types.UnixFd(w_fd))
+        else:
+            res = kwin_iface.CaptureWorkspace(opts, dbus.types.UnixFd(w_fd))
+        os.close(w_fd)
+        w_fd = -1
+        chunks = []
+        while True:
+            c = os.read(r_fd, 1048576)
+            if not c:
+                break
+            chunks.append(c)
+        os.close(r_fd)
+        r_fd = -1
+        raw = b"".join(chunks)
+        W = int(res["width"])
+        H = int(res["height"])
+        stride = int(res["stride"])
+        fmt = int(res["format"])
+        if W <= 0 or H <= 0 or len(raw) < stride * H:
+            return None
+        # Qt QImage::Format: 16/17/18 = RGBX8888/RGBA8888, 4/5/6 = RGB32/ARGB32 (BGRX on LE)
+        raw_mode = "RGBX" if fmt in (16, 17, 18) else "BGRX"
+        return Image.frombuffer("RGB", (W, H), raw, "raw", raw_mode, stride, 1)
+    finally:
+        if w_fd >= 0:
+            try: os.close(w_fd)
+            except Exception: pass
+        if r_fd >= 0:
+            try: os.close(r_fd)
+            except Exception: pass
+
+
 def _screen_preview_worker_loop():
     global _scr_cached_mons
     tmp_path = "/dev/shm/ipad_screen_preview.jpg" if (not IS_WINDOWS and os.path.isdir("/dev/shm")) else os.path.join(os.path.expanduser("~"), ".cache", "ipad_screen_preview.jpg")
     last_mon_ts = 0.0
+    kwin_iface = None
+    kwin_failed = False
+    last_jpg = None
+    last_target = ""
     while True:
         with _scr_cond:
             while not _scr_target:
+                last_jpg = None
+                last_target = ""
                 _scr_cond.wait()  # 0.0% CPU while closed!
             target = _scr_target
         if USB_BRIDGE is None or not USB_BRIDGE.connected:
             _set_screen_preview("")
             continue
+        if target != last_target:
+            last_jpg = None
+            last_target = target
+        t0 = time.monotonic()
         try:
-            now = time.monotonic()
-            if not _scr_cached_mons or (now - last_mon_ts) > 15.0:
+            if not _scr_cached_mons or (t0 - last_mon_ts) > 15.0:
                 _scr_cached_mons = _list_pc_monitors()
-                last_mon_ts = now
+                last_mon_ts = t0
             cached_mons = _scr_cached_mons
             im = None
+            used_kwin = False
             if IS_WINDOWS and HAS_PIL:
                 from PIL import ImageGrab
                 im = ImageGrab.grab(all_screens=True)
-            elif not IS_WINDOWS and HAS_PIL and shutil.which("spectacle"):
-                r = subprocess.run(["spectacle", "-b", "-n", "-f", "-o", tmp_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
-                if r.returncode == 0 and os.path.isfile(tmp_path):
-                    im = Image.open(tmp_path)
-                    im.load()
+            elif not IS_WINDOWS and HAS_PIL:
+                if not kwin_failed:
+                    try:
+                        if kwin_iface is None:
+                            import dbus
+                            bus = dbus.SessionBus()
+                            kwin_iface = dbus.Interface(
+                                bus.get_object("org.kde.KWin", "/org/kde/KWin/ScreenShot2"),
+                                "org.kde.KWin.ScreenShot2",
+                            )
+                        im = _kwin_capture_screen(kwin_iface, target)
+                        if im is not None:
+                            used_kwin = True
+                    except Exception:
+                        kwin_iface = None
+                        kwin_failed = True
+                if im is None and shutil.which("spectacle"):
+                    r = subprocess.run(["spectacle", "-b", "-n", "-f", "-o", tmp_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+                    if r.returncode == 0 and os.path.isfile(tmp_path):
+                        im = Image.open(tmp_path)
+                        im.load()
             if im is not None:
-                if target and target.upper() != "ALL" and cached_mons:
+                if not used_kwin and target and target.upper() != "ALL" and cached_mons:
                     mon = next((m for m in cached_mons if m["name"].lower() == target.lower()), None)
                     if mon:
                         min_x = min(m["x"] for m in cached_mons)
@@ -2909,15 +2974,23 @@ def _screen_preview_worker_loop():
                             im = im.crop((cx, cy, cx2, cy2))
                 if im.mode != "RGB":
                     im = im.convert("RGB")
-                im.thumbnail((960, 640), Image.BILINEAR)
+                # Scale to 800x480 max (800x450 for 16:9) for crisp 25 FPS decode on iPad 1 A4
+                w0, h0 = im.size
+                if w0 > 800 or h0 > 480:
+                    sc = min(800.0 / w0, 480.0 / h0)
+                    im = im.resize((max(2, int(w0 * sc)), max(2, int(h0 * sc))), Image.BILINEAR)
                 buf = io.BytesIO()
-                im.save(buf, format="JPEG", quality=68, optimize=False)
+                im.save(buf, format="JPEG", quality=62, subsampling=2, optimize=False)
                 jpg = buf.getvalue()
-                if jpg and _scr_target and USB_BRIDGE is not None and USB_BRIDGE.connected:
+                if jpg and jpg != last_jpg and _scr_target and USB_BRIDGE is not None and USB_BRIDGE.connected:
+                    last_jpg = jpg
                     USB_BRIDGE.push_screen_frame(jpg)
         except Exception:
             pass
-        time.sleep(0.15)
+        # Pace to ~25 FPS (40ms/frame) so we stay buttery smooth without flooding iPad 1 A4
+        dt = time.monotonic() - t0
+        if dt < 0.04:
+            time.sleep(0.04 - dt)
 
 
 def _init_usb_bridge():

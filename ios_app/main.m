@@ -1019,6 +1019,7 @@ static UIImage *sharedColorWheelImage(int dim) {
     // Full-Screen On-Demand PC Screen Preview Overlay (0% CPU when closed!)
     UIView *_scrPrevOverlay;
     UIImageView *_scrPrevIV;
+    volatile int _scrFrameBusy;
     UILabel *_scrPrevTitleLbl;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
@@ -4834,11 +4835,13 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 
 - (void)openScreenPreviewOverlay {
     [self buildScreenPreviewOverlayIfNeeded];
+    _scrFrameBusy = 0;
     _scrPrevOverlay.hidden = NO;
     [self.view bringSubviewToFront:_scrPrevOverlay];
 }
 
 - (void)onCloseScreenPreview {
+    _scrFrameBusy = 0;
     if (_scrPrevOverlay) _scrPrevOverlay.hidden = YES;
     _scrPrevIV.image = nil;
     [self sendFrameType:MSG_SCREEN_CTRL payload:NULL length:0];
@@ -5560,14 +5563,20 @@ static int recv_exact(int fd, void *buf, size_t n) {
                         });
                     }
                 } else if (mtype == MSG_SCREEN_FRAME && len > 0) {
-                    UIImage *img = [[UIImage imageWithData:buf] retain];
-                    if (img) {
-                        dispatch_async(dispatch_get_main_queue(), ^{
-                            if (_scrPrevOverlay && !_scrPrevOverlay.hidden && _scrPrevIV) {
-                                _scrPrevIV.image = img;
-                            }
-                            [img release];
-                        });
+                    if (!_scrFrameBusy) {
+                        _scrFrameBusy = 1;
+                        UIImage *img = [[UIImage imageWithData:buf] retain];
+                        if (img) {
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if (_scrPrevOverlay && !_scrPrevOverlay.hidden && _scrPrevIV) {
+                                    _scrPrevIV.image = img;
+                                }
+                                [img release];
+                                _scrFrameBusy = 0;
+                            });
+                        } else {
+                            _scrFrameBusy = 0;
+                        }
                     }
                 } else if (mtype == MSG_OPEN_OVERLAY && len >= 1) {
                     uint8_t ov = ((const uint8_t *)[buf bytes])[0];
