@@ -89,6 +89,7 @@ MSG_SMARTHOME_CMD = 0x23
 MSG_MON_SELECT = 0x24
 MSG_KILL_PROC = 0x25
 MSG_AGY_SELECT = 0x26
+MSG_AGY_SEND = 0x27
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -575,6 +576,16 @@ class USBDeckBridge:
                             except Exception:
                                 pass
                         threading.Thread(target=_push_agy, daemon=True).start()
+                elif msg_type == MSG_AGY_SEND and len(payload) > 0:
+                    if "on_agy_send" in self.cb:
+                        try:
+                            obj = json.loads(payload.decode("utf-8", "ignore"))
+                            cid = (obj.get("id") or "").strip()
+                            txt = (obj.get("text") or "").strip()
+                            if txt:
+                                self.cb["on_agy_send"](cid, txt)
+                        except Exception:
+                            pass
                 elif msg_type == MSG_PING:
                     pass
         except Exception:

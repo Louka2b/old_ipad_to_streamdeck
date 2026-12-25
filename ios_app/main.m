@@ -73,6 +73,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_MON_SELECT       0x24
 #define MSG_KILL_PROC        0x25
 #define MSG_AGY_SELECT       0x26
+#define MSG_AGY_SEND         0x27
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -877,13 +878,17 @@ static UIImage *sharedColorWheelImage(int dim) {
     UIColor *_monDetailAccent;
     NSArray *_monDetailProcs;
 
-    // Full-Screen Antigravity Local Sessions Viewer
+    // Full-Screen Antigravity Local Sessions Viewer (Markdown + Live Input)
     UIView *_agyOverlay;
+    UIView *_agyRightCard;
     UIScrollView *_agySessScroll;
-    UITextView *_agyLogView;
+    UIWebView *_agyWebView;
+    UIView *_agyInputBar;
+    UITextField *_agyInputField;
     UILabel *_agyLogHdr;
     NSArray *_agySessions;
     NSString *_agySelectedId;
+    uint64_t _agyLastHtmlHash;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
 
@@ -1814,6 +1819,10 @@ static void registerBundledFontsOnce(void) {
         [self onTermSendTap];
         return NO;
     }
+    if (textField == _agyInputField) {
+        [self onAgySendTap];
+        return NO;
+    }
     return YES;
 }
 
@@ -1843,7 +1852,6 @@ static void registerBundledFontsOnce(void) {
 }
 
 - (void)onKeyboardWillShow:(NSNotification *)note {
-    if (!_termOverlay || _termOverlay.hidden) return;
     NSDictionary *ui = [note userInfo];
     CGRect kb = [[ui objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue];
     NSTimeInterval dur = [[ui objectForKey:UIKeyboardAnimationDurationUserInfoKey] doubleValue];
@@ -1852,6 +1860,26 @@ static void registerBundledFontsOnce(void) {
     CGFloat kbH = kbLocal.size.height;
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
+
+    if (_agyOverlay && !_agyOverlay.hidden && _agyRightCard) {
+        CGFloat py = 72.0f;
+        CGFloat leftW = 344.0f;
+        CGFloat rightX = 18.0f + leftW + 14.0f;
+        CGFloat rightW = w - rightX - 18.0f;
+        CGFloat newH = h - py - kbH - 8.0f;
+        if (newH < 180.0f) newH = 180.0f;
+        [UIView animateWithDuration:dur
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            _agyRightCard.frame = CGRectMake(rightX, py, rightW, newH);
+            _agyWebView.frame = CGRectMake(10, 42, rightW - 20, newH - 42.0f - 58.0f);
+            _agyInputBar.frame = CGRectMake(10, newH - 52.0f, rightW - 20, 44.0f);
+        } completion:nil];
+        return;
+    }
+
+    if (!_termOverlay || _termOverlay.hidden) return;
     CGFloat barH = 92.0f;
     CGFloat barY = h - kbH - barH;
     if (barY < 100.0f) barY = 100.0f;
@@ -1867,12 +1895,29 @@ static void registerBundledFontsOnce(void) {
 }
 
 - (void)onKeyboardWillHide:(NSNotification *)note {
-    if (!_termOverlay) return;
     NSDictionary *ui = [note userInfo];
     NSTimeInterval dur = [[ui objectForKey:UIKeyboardAnimationDurationUserInfoKey] doubleValue];
     if (dur <= 0.0) dur = 0.20;
     CGFloat w = self.view.bounds.size.width;
     CGFloat h = self.view.bounds.size.height;
+
+    if (_agyOverlay && !_agyOverlay.hidden && _agyRightCard) {
+        CGFloat py = 72.0f;
+        CGFloat ph = h - py - 18.0f;
+        CGFloat leftW = 344.0f;
+        CGFloat rightX = 18.0f + leftW + 14.0f;
+        CGFloat rightW = w - rightX - 18.0f;
+        [UIView animateWithDuration:dur
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut
+                         animations:^{
+            _agyRightCard.frame = CGRectMake(rightX, py, rightW, ph);
+            _agyWebView.frame = CGRectMake(10, 42, rightW - 20, ph - 42.0f - 58.0f);
+            _agyInputBar.frame = CGRectMake(10, ph - 52.0f, rightW - 20, 44.0f);
+        } completion:nil];
+    }
+
+    if (!_termOverlay) return;
     CGFloat barH = 92.0f;
     [UIView animateWithDuration:dur
                           delay:0.0
@@ -4123,14 +4168,14 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [leftCard addSubview:_agySessScroll];
     [_agySessScroll release];
 
-    UIView *rightCard = [[UIView alloc] initWithFrame:CGRectMake(rightX, py, rightW, ph)];
-    rightCard.backgroundColor = cardBg;
-    rightCard.opaque = YES;
-    rightCard.layer.cornerRadius = 14.0f;
-    rightCard.layer.borderWidth = 1.0f;
-    rightCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
-    [_agyOverlay addSubview:rightCard];
-    [rightCard release];
+    _agyRightCard = [[UIView alloc] initWithFrame:CGRectMake(rightX, py, rightW, ph)];
+    _agyRightCard.backgroundColor = cardBg;
+    _agyRightCard.opaque = YES;
+    _agyRightCard.layer.cornerRadius = 14.0f;
+    _agyRightCard.layer.borderWidth = 1.0f;
+    _agyRightCard.layer.borderColor = [UIColor colorWithRed:0.15f green:0.18f blue:0.26f alpha:1.0f].CGColor;
+    [_agyOverlay addSubview:_agyRightCard];
+    [_agyRightCard release];
 
     _agyLogHdr = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, rightW - 32, 24)];
     _agyLogHdr.backgroundColor = cardBg;
@@ -4138,18 +4183,62 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agyLogHdr.font = [UIFont boldSystemFontOfSize:15.0f];
     _agyLogHdr.textColor = [UIColor whiteColor];
     _agyLogHdr.text = @"Live Transcript";
-    [rightCard addSubview:_agyLogHdr];
+    [_agyRightCard addSubview:_agyLogHdr];
     [_agyLogHdr release];
 
-    _agyLogView = [[UITextView alloc] initWithFrame:CGRectMake(12, 42, rightW - 24, ph - 54)];
-    _agyLogView.backgroundColor = [UIColor colorWithRed:0.050f green:0.060f blue:0.088f alpha:1.0f];
-    _agyLogView.opaque = YES;
-    _agyLogView.editable = NO;
-    _agyLogView.font = [UIFont systemFontOfSize:13.5f];
-    _agyLogView.textColor = [UIColor colorWithRed:0.86f green:0.90f blue:0.96f alpha:1.0f];
-    _agyLogView.text = @"Loading local Antigravity sessions...";
-    [rightCard addSubview:_agyLogView];
-    [_agyLogView release];
+    _agyWebView = [[UIWebView alloc] initWithFrame:CGRectMake(10, 42, rightW - 20, ph - 42.0f - 58.0f)];
+    _agyWebView.backgroundColor = [UIColor colorWithRed:0.043f green:0.055f blue:0.078f alpha:1.0f];
+    _agyWebView.opaque = YES;
+    _agyWebView.scalesPageToFit = NO;
+    [_agyRightCard addSubview:_agyWebView];
+    [_agyWebView release];
+
+    _agyInputBar = [[UIView alloc] initWithFrame:CGRectMake(10, ph - 52.0f, rightW - 20, 44.0f)];
+    _agyInputBar.backgroundColor = cardBg;
+    _agyInputBar.opaque = YES;
+    [_agyRightCard addSubview:_agyInputBar];
+    [_agyInputBar release];
+
+    CGFloat iw = rightW - 20.0f;
+    _agyInputField = [[UITextField alloc] initWithFrame:CGRectMake(0, 3, iw - 92.0f, 38.0f)];
+    _agyInputField.backgroundColor = [UIColor colorWithRed:0.045f green:0.055f blue:0.082f alpha:1.0f];
+    _agyInputField.textColor = [UIColor whiteColor];
+    _agyInputField.font = [UIFont systemFontOfSize:14.5f];
+    _agyInputField.placeholder = @"Message Antigravity...";
+    _agyInputField.borderStyle = UITextBorderStyleRoundedRect;
+    _agyInputField.returnKeyType = UIReturnKeySend;
+    _agyInputField.autocorrectionType = UITextAutocorrectionTypeNo;
+    _agyInputField.delegate = self;
+    [_agyInputBar addSubview:_agyInputField];
+    [_agyInputField release];
+
+    UIButton *sendB = [UIButton buttonWithType:UIButtonTypeCustom];
+    sendB.frame = CGRectMake(iw - 84.0f, 3, 84.0f, 38.0f);
+    sendB.backgroundColor = [UIColor colorWithRed:0.18f green:0.48f blue:0.94f alpha:1.0f];
+    sendB.layer.cornerRadius = 9.0f;
+    sendB.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [sendB setTitle:@"Send" forState:UIControlStateNormal];
+    [sendB setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [sendB addTarget:self action:@selector(onAgySendTap) forControlEvents:UIControlEventTouchUpInside];
+    [_agyInputBar addSubview:sendB];
+
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIKeyboardWillShowNotification object:nil];
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIKeyboardWillHideNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillShow:) name:UIKeyboardWillShowNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onKeyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+}
+
+- (void)onAgySendTap {
+    NSString *txt = [_agyInputField.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!txt || [txt length] == 0) return;
+    NSString *cid = (_agySelectedId && [_agySelectedId length] > 0) ? _agySelectedId : @"NEW";
+    NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:cid, @"id", txt, @"text", nil];
+    NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (jd && [jd length] > 0) {
+        [self sendFrameType:MSG_AGY_SEND payload:[jd bytes] length:(uint32_t)[jd length]];
+    }
+    _agyInputField.text = @"";
+    [_agyInputField resignFirstResponder];
 }
 
 - (void)rebuildAgySessionsUI {
@@ -4237,8 +4326,9 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     if (![sid isKindOfClass:[NSString class]] || [sid length] == 0) return;
     [_agySelectedId release];
     _agySelectedId = [sid retain];
+    _agyLastHtmlHash = 0;
     _agyLogHdr.text = [s objectForKey:@"title"] ?: @"Live Transcript";
-    _agyLogView.text = @"Loading transcript...";
+    [_agyWebView loadHTMLString:@"<html><body style='background:#0b0e14;color:#64748b;font-family:sans-serif;text-align:center;margin-top:40px;'>Loading...</body></html>" baseURL:nil];
     [self rebuildAgySessionsUI];
     NSData *d = [sid dataUsingEncoding:NSUTF8StringEncoding];
     [self sendFrameType:MSG_AGY_SELECT payload:[d bytes] length:(uint32_t)[d length]];
@@ -4258,6 +4348,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 }
 
 - (void)onCloseAgyOverlay {
+    if (_agyInputField) [_agyInputField resignFirstResponder];
     if (_agyOverlay) _agyOverlay.hidden = YES;
     [self sendFrameType:MSG_AGY_SELECT payload:NULL length:0];
 }
@@ -4945,7 +5036,7 @@ static int recv_exact(int fd, void *buf, size_t n) {
                         dispatch_async(dispatch_get_main_queue(), ^{
                             NSArray *sess = [retained objectForKey:@"sessions"];
                             NSString *sel = [retained objectForKey:@"selected"];
-                            NSString *logTxt = [retained objectForKey:@"log"];
+                            NSString *htmlDoc = [retained objectForKey:@"html"];
                             [_agySessions release];
                             _agySessions = [sess isKindOfClass:[NSArray class]] ? [sess retain] : nil;
                             if ([sel isKindOfClass:[NSString class]] && [sel length] > 0) {
@@ -4958,10 +5049,12 @@ static int recv_exact(int fd, void *buf, size_t n) {
                                     }
                                 }
                             }
-                            if ([logTxt isKindOfClass:[NSString class]] && ![logTxt isEqualToString:_agyLogView.text]) {
-                                _agyLogView.text = logTxt;
-                                if ([logTxt length] > 0) {
-                                    [_agyLogView scrollRangeToVisible:NSMakeRange([logTxt length] - 1, 1)];
+                            if ([htmlDoc isKindOfClass:[NSString class]] && [htmlDoc length] > 0 && _agyWebView) {
+                                NSData *hd = [htmlDoc dataUsingEncoding:NSUTF8StringEncoding];
+                                uint64_t hh = hd ? fnv1a_64((const uint8_t *)[hd bytes], (uint32_t)[hd length]) : 0;
+                                if (hh != _agyLastHtmlHash) {
+                                    _agyLastHtmlHash = hh;
+                                    [_agyWebView loadHTMLString:htmlDoc baseURL:nil];
                                 }
                             }
                             [self rebuildAgySessionsUI];

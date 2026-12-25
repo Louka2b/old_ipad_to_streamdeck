@@ -1559,24 +1559,128 @@ def _find_agy_bin():
     return None
 
 
-def _read_agy_transcript_tail(conv_id):
+def _render_md_inline(s):
+    import html as _html
+    s = _html.escape(s)
+    # Inline code
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    # Links [label](url)
+    s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<span class="lnk">\1</span>', s)
+    # Bold **text**
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+    # Italic *text*
+    s = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<em>\1</em>", s)
+    return s
+
+
+def _render_markdown_html(md_text):
+    import html as _html
+    lines = md_text.replace("\r\n", "\n").split("\n")
+    out = []
+    in_code = False
+    in_ul = False
+    code_buf = []
+
+    def _close_ul():
+        nonlocal in_ul
+        if in_ul:
+            out.append("</ul>")
+            in_ul = False
+
+    for line in lines:
+        if line.strip().startswith("```"):
+            _close_ul()
+            if not in_code:
+                in_code = True
+                code_buf = []
+            else:
+                in_code = False
+                out.append("<pre><code>" + _html.escape("\n".join(code_buf)) + "</code></pre>")
+            continue
+        if in_code:
+            code_buf.append(line)
+            continue
+        st = line.strip()
+        if not st:
+            _close_ul()
+            continue
+        if st.startswith("### "):
+            _close_ul()
+            out.append("<h3>" + _render_md_inline(st[4:]) + "</h3>")
+        elif st.startswith("## "):
+            _close_ul()
+            out.append("<h2>" + _render_md_inline(st[3:]) + "</h2>")
+        elif st.startswith("# "):
+            _close_ul()
+            out.append("<h1>" + _render_md_inline(st[2:]) + "</h1>")
+        elif st.startswith(("- ", "* ")) or re.match(r"^\d+\.\s+", st):
+            if not in_ul:
+                out.append("<ul>")
+                in_ul = True
+            item = re.sub(r"^([-*]|\d+\.)\s+", "", st)
+            out.append("<li>" + _render_md_inline(item) + "</li>")
+        elif st.startswith("> "):
+            _close_ul()
+            out.append("<blockquote>" + _render_md_inline(st[2:]) + "</blockquote>")
+        elif st in ("---", "***"):
+            _close_ul()
+            out.append("<hr>")
+        else:
+            _close_ul()
+            out.append("<p>" + _render_md_inline(st) + "</p>")
+    if in_code and code_buf:
+        out.append("<pre><code>" + _html.escape("\n".join(code_buf)) + "</code></pre>")
+    _close_ul()
+    return "\n".join(out)
+
+
+def _wrap_agy_html(body_html):
+    return (
+        '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<style>'
+        'body{background:#0b0e14;color:#e5ebf5;font-family:-apple-system,"Helvetica Neue",sans-serif;'
+        'font-size:14px;line-height:1.48;margin:0;padding:12px 14px 20px;word-wrap:break-word;}'
+        '.msg{border-radius:12px;padding:10px 13px;margin-bottom:10px;}'
+        '.user{background:#12253f;border:1px solid #1f3c66;}'
+        '.ai{background:#141a26;border:1px solid #222c40;}'
+        '.tool{background:#101520;border:1px solid #1d2536;color:#7dd3fc;font-size:12px;'
+        'padding:6px 10px;border-radius:8px;margin-bottom:8px;font-family:Menlo,Courier,monospace;}'
+        '.role{font-size:10.5px;font-weight:700;letter-spacing:.7px;margin-bottom:5px;text-transform:uppercase;}'
+        '.user .role{color:#60a5fa;} .ai .role{color:#34d399;}'
+        'h1,h2,h3{margin:8px 0 5px;color:#fff;} h1{font-size:17px;} h2{font-size:15.5px;} h3{font-size:14.5px;}'
+        'p{margin:0 0 6px;} p:last-child{margin-bottom:0;}'
+        'ul{margin:4px 0 6px;padding-left:18px;} li{margin-bottom:3px;}'
+        'code{background:#090c12;color:#7dd3fc;padding:1px 5px;border-radius:5px;font-family:Menlo,Courier,monospace;font-size:12.5px;}'
+        'pre{background:#070a10;border:1px solid #1e2638;border-radius:8px;padding:9px 10px;overflow-x:auto;margin:6px 0;}'
+        'pre code{background:none;padding:0;color:#cbd5e1;font-size:12px;white-space:pre;}'
+        'blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid #38bdf8;color:#94a3b8;background:#0f141e;}'
+        '.lnk{color:#38bdf8;text-decoration:underline;} hr{border:0;border-top:1px solid #222c40;margin:8px 0;}'
+        '.empty{color:#64748b;text-align:center;margin-top:40px;font-size:14px;}'
+        '</style></head><body>'
+        + body_html +
+        '<script>window.scrollTo(0,document.body.scrollHeight);</script></body></html>'
+    )
+
+
+def _read_agy_transcript_html(conv_id):
     if not conv_id or "/" in conv_id or "\\" in conv_id or ".." in conv_id:
-        return ""
+        return _wrap_agy_html('<div class="empty">Select a session on the left.</div>')
     if IS_WINDOWS:
         base = os.path.join(os.path.expanduser("~"), ".gemini", "antigravity-cli", "brain")
     else:
         base = os.path.expanduser("~/.gemini/antigravity-cli/brain")
     tpath = os.path.join(base, conv_id, ".system_generated", "logs", "transcript.jsonl")
     if not os.path.isfile(tpath):
-        return "No transcript log yet for this session."
+        return _wrap_agy_html('<div class="empty">No transcript log yet for this session.</div>')
     try:
         sz = os.path.getsize(tpath)
         with open(tpath, "rb") as f:
-            if sz > 96000:
-                f.seek(sz - 96000)
-                f.readline()  # skip partial first line
+            if sz > 120000:
+                f.seek(sz - 120000)
+                f.readline()
             raw = f.read().decode("utf-8", "ignore")
-        entries = []
+        blocks = []
         for line in raw.splitlines():
             line = line.strip()
             if not line:
@@ -1591,7 +1695,7 @@ def _read_agy_transcript_tail(conv_id):
                 m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", c, re.S)
                 txt = (m.group(1) if m else c).strip()
                 if txt:
-                    entries.append(f"▶ YOU:\n{txt[:600]}")
+                    blocks.append('<div class="msg user"><div class="role">You</div>' + _render_markdown_html(txt[:900]) + '</div>')
             elif t == "PLANNER_RESPONSE":
                 c = (obj.get("content") or "").strip()
                 tcs = obj.get("tool_calls") or []
@@ -1600,14 +1704,43 @@ def _read_agy_transcript_tail(conv_id):
                     for tc in tcs:
                         fn = tc.get("name") or (tc.get("function") or {}).get("name") or "tool"
                         names.append(fn)
-                    entries.append(f"⚙ TOOLS: {', '.join(names)}")
+                    blocks.append('<div class="tool">⚙ ' + ", ".join(names) + '</div>')
                 if c:
-                    entries.append(f"✦ ANTIGRAVITY:\n{c[:1200]}")
-        if not entries:
-            return "Session started — waiting for messages..."
-        return "\n\n".join(entries[-22:])
+                    blocks.append('<div class="msg ai"><div class="role">Antigravity</div>' + _render_markdown_html(c[:2500]) + '</div>')
+        if not blocks:
+            return _wrap_agy_html('<div class="empty">Session started — waiting for messages...</div>')
+        return _wrap_agy_html("\n".join(blocks[-24:]))
     except Exception as e:
-        return f"Could not read transcript: {e}"
+        return _wrap_agy_html(f'<div class="empty">Could not read transcript: {e}</div>')
+
+
+def send_agy_message(conv_id, text):
+    """Send a prompt directly into an existing (or new) local Antigravity session via agy CLI."""
+    agy_bin = _find_agy_bin()
+    if not agy_bin or not text:
+        return
+    def _run():
+        try:
+            cmd = [agy_bin]
+            if conv_id and conv_id != "NEW":
+                cmd += ["--conversation", conv_id]
+            cmd += ["--print", text]
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                cwd=BASE_DIR,
+            )
+            # Push quick refreshes so iPad sees the new user message immediately!
+            for delay in (0.6, 1.8):
+                time.sleep(delay)
+                if USB_BRIDGE is not None and USB_BRIDGE.connected and USB_BRIDGE.agy_viewing_id:
+                    d = get_agy_sessions_payload(USB_BRIDGE.agy_viewing_id)
+                    if d:
+                        USB_BRIDGE.push_agy_sessions(d)
+        except Exception:
+            pass
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def get_agy_sessions_payload(selected_id="AUTO"):
@@ -1635,15 +1768,13 @@ def get_agy_sessions_payload(selected_id="AUTO"):
                     })
         except Exception:
             pass
-    # Sort: active first, then most recently modified
-    sessions.sort(key=lambda s: (0 if s["status"] == "active" else 1, s["modified"]), reverse=False)
     active_list = [s for s in sessions if s["status"] == "active"]
     idle_list = sorted([s for s in sessions if s["status"] != "active"], key=lambda s: s["modified"], reverse=True)
     sessions = (active_list + idle_list)[:18]
 
     sel = selected_id if (selected_id and selected_id != "AUTO" and any(s["id"] == selected_id for s in sessions)) else (sessions[0]["id"] if sessions else "")
-    log_txt = _read_agy_transcript_tail(sel) if sel else "No local Antigravity sessions found."
-    return {"sessions": sessions, "selected": sel, "log": log_txt}
+    html_doc = _read_agy_transcript_html(sel) if sel else _wrap_agy_html('<div class="empty">No local Antigravity sessions found.</div>')
+    return {"sessions": sessions, "selected": sel, "html": html_doc}
 
 
 # ---------------------------------------------------------------------------
@@ -2976,6 +3107,7 @@ def _init_usb_bridge():
         "get_mon_detail": get_top_processes_for_metric,
         "on_kill_proc": kill_process_by_pid,
         "get_agy_sessions": get_agy_sessions_payload,
+        "on_agy_send": send_agy_message,
     })
     USB_BRIDGE.start()
 
