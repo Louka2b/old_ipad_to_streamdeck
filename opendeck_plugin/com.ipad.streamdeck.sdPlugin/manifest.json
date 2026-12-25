@@ -160,6 +160,48 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.widget_clock",
+      "Name": "Widget — Clock & Date",
+      "Icon": "icons/widget_clock",
+      "Tooltip": "Horloge et date en direct (appui = afficher/masquer les secondes)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/widget_clock",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.widget_weather",
+      "Name": "Widget — Weather",
+      "Icon": "icons/widget_weather",
+      "Tooltip": "Météo locale en direct (appui = actualiser)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/widget_weather",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.widget_perf",
+      "Name": "Widget — PC Perf (CPU/GPU/RAM)",
+      "Icon": "icons/widget_perf",
+      "Tooltip": "CPU, GPU, RAM en direct (appui = basculer sur Ping & Réseau)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/widget_perf",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [

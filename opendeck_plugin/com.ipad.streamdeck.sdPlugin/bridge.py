@@ -248,6 +248,16 @@ class OpenDeckBridge:
         self._sunshine_contexts = set()
         self._sunshine_active = False
         self._sunshine_last_svg = None
+        self._wclock_contexts = set()
+        self._wclock_show_sec = False
+        self._wclock_last_svg = None
+        self._wweather_contexts = set()
+        self._wweather_last_svg = None
+        self._wweather_ts = 0.0
+        self._wweather_fetching = False
+        self._wperf_contexts = set()
+        self._wperf_mode = 0  # 0=CPU/GPU/RAM, 1=Net/Ping
+        self._wperf_last_svg = None
 
     def _render_keepawake_svg(self, active):
         if active:
@@ -357,6 +367,235 @@ class OpenDeckBridge:
                 self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
         except Exception:
             pass
+
+    def _render_widget_clock_svg(self, show_sec=False):
+        lt = time.localtime()
+        days = ("MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN")
+        months = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+        day_str = f"{days[lt.tm_wday]} · {lt.tm_mday:02d} {months[lt.tm_mon - 1]}"
+        hm = f"{lt.tm_hour:02d}:{lt.tm_min:02d}"
+        sec_str = f":{lt.tm_sec:02d}"
+        bar_w = max(8, int(round(208.0 * lt.tm_sec / 59.0)))
+        if show_sec:
+            time_el = (
+                f'<text x="144" y="150" text-anchor="middle" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="56" font-weight="700">{hm}</text>'
+                f'<text x="144" y="196" text-anchor="middle" fill="#38BDF8" font-family="DejaVu Sans,sans-serif" font-size="30" font-weight="700">{sec_str}</text>'
+            )
+        else:
+            time_el = (
+                f'<text x="144" y="164" text-anchor="middle" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="74" font-weight="700">{hm}</text>'
+            )
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+            '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+            '<rect x="14" y="14" width="260" height="260" rx="26" fill="#10141E"/>'
+            f'<text x="144" y="64" text-anchor="middle" fill="#38BDF8" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="700" letter-spacing="2">{day_str}</text>'
+            + time_el
+            + '<rect x="40" y="232" width="208" height="8" rx="4" fill="#1E2638"/>'
+            + f'<rect x="40" y="232" width="{bar_w}" height="8" rx="4" fill="#38BDF8"/>'
+            + '</svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _refresh_widget_clock(self, force=False):
+        with self._agy_lock:
+            ctxs = list(self._wclock_contexts)
+            show_sec = self._wclock_show_sec
+            prev = self._wclock_last_svg
+        if not ctxs:
+            return
+        uri = self._render_widget_clock_svg(show_sec)
+        if not force and uri == prev:
+            return
+        with self._agy_lock:
+            self._wclock_last_svg = uri
+        for ctx in ctxs:
+            self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+
+    def _render_widget_weather_svg(self, temp_str, cond_str, city_str):
+        cl = (cond_str or "").lower()
+        if any(w in cl for w in ("thunder", "storm")):
+            ico = (
+                '<path d="M98 112 C84 112 74 102 74 90 C74 78 84 68 96 68 C100 54 114 44 130 44 C150 44 166 60 166 78 C178 80 186 90 186 102 C186 112 178 112 166 112 Z" fill="#94A3B8"/>'
+                '<polygon points="134,116 118,144 134,144 126,166 154,132 138,132" fill="#FBBF24"/>'
+            )
+            acc = "#FBBF24"
+        elif any(w in cl for w in ("rain", "drizzle", "shower")):
+            ico = (
+                '<path d="M96 106 C82 106 72 96 72 84 C72 72 82 62 94 62 C98 48 112 38 128 38 C148 38 164 54 164 72 C176 74 184 84 184 96 C184 106 176 106 164 106 Z" fill="#94A3B8"/>'
+                '<g stroke="#38BDF8" stroke-width="7" stroke-linecap="round">'
+                '<line x1="102" y1="120" x2="94" y2="138"/><line x1="130" y1="120" x2="122" y2="138"/><line x1="158" y1="120" x2="150" y2="138"/>'
+                '</g>'
+            )
+            acc = "#38BDF8"
+        elif any(w in cl for w in ("snow", "sleet", "ice")):
+            ico = (
+                '<path d="M96 106 C82 106 72 96 72 84 C72 72 82 62 94 62 C98 48 112 38 128 38 C148 38 164 54 164 72 C176 74 184 84 184 96 C184 106 176 106 164 106 Z" fill="#CBD5E1"/>'
+                '<circle cx="102" cy="128" r="5" fill="#E0F2FE"/><circle cx="130" cy="134" r="5" fill="#E0F2FE"/><circle cx="158" cy="128" r="5" fill="#E0F2FE"/>'
+            )
+            acc = "#E0F2FE"
+        elif any(w in cl for w in ("sun", "clear")):
+            ico = (
+                '<circle cx="144" cy="86" r="26" fill="#FBBF24"/>'
+                '<g stroke="#FBBF24" stroke-width="7" stroke-linecap="round">'
+                '<line x1="144" y1="38" x2="144" y2="50"/><line x1="144" y1="122" x2="144" y2="134"/>'
+                '<line x1="96" y1="86" x2="108" y2="86"/><line x1="180" y1="86" x2="192" y2="86"/>'
+                '<line x1="110" y1="52" x2="119" y2="61"/><line x1="169" y1="111" x2="178" y2="120"/>'
+                '<line x1="178" y1="52" x2="169" y2="61"/><line x1="119" y1="111" x2="110" y2="120"/>'
+                '</g>'
+            )
+            acc = "#FBBF24"
+        else:
+            ico = (
+                '<circle cx="164" cy="68" r="20" fill="#FBBF24"/>'
+                '<path d="M98 116 C84 116 74 106 74 94 C74 82 84 72 96 72 C100 58 114 48 130 48 C150 48 166 64 166 82 C178 84 186 94 186 106 C186 116 178 116 166 116 Z" fill="#CBD5E1"/>'
+            )
+            acc = "#94A3B8"
+        def _esc(s):
+            return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        c_short = _esc((cond_str or "WEATHER")[:14].upper())
+        city_short = _esc((city_str or "")[:16])
+        t_clean = _esc((temp_str or "--°C").replace("+", ""))
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+            '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+            '<rect x="14" y="14" width="260" height="260" rx="26" fill="#10141E"/>'
+            + ico
+            + f'<text x="144" y="200" text-anchor="middle" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="54" font-weight="700">{t_clean}</text>'
+            + f'<text x="144" y="232" text-anchor="middle" fill="{acc}" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700" letter-spacing="1">{c_short}</text>'
+            + f'<text x="144" y="256" text-anchor="middle" fill="#64748B" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="700">{city_short}</text>'
+            + '</svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _refresh_widget_weather(self, force=False):
+        now = time.time()
+        with self._agy_lock:
+            ctxs = list(self._wweather_contexts)
+            if not ctxs:
+                return
+            if self._wweather_fetching:
+                return
+            if not force and self._wweather_last_svg and (now - self._wweather_ts) < 900.0:
+                return
+            self._wweather_fetching = True
+        try:
+            import urllib.request
+            req = urllib.request.Request("https://wttr.in/?format=%C|%t|%l", headers={"User-Agent": "curl/8.0"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                raw = resp.read().decode("utf-8", "ignore").strip()
+            parts = raw.split("|")
+            cond = parts[0].strip() if len(parts) > 0 else "Cloudy"
+            temp = parts[1].strip() if len(parts) > 1 else "--°C"
+            city = (parts[2].split(",")[0].strip()) if len(parts) > 2 else ""
+            uri = self._render_widget_weather_svg(temp, cond, city)
+            with self._agy_lock:
+                self._wweather_last_svg = uri
+                self._wweather_ts = time.time()
+                ctxs = list(self._wweather_contexts)
+            for ctx in ctxs:
+                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+        except Exception:
+            pass
+        finally:
+            with self._agy_lock:
+                self._wweather_fetching = False
+
+    def _render_widget_perf_svg(self, w, mode=0):
+        def _num(s):
+            m = "".join(c for c in str(s or "") if c.isdigit())
+            return min(100, int(m)) if m else 0
+        def _col(pct):
+            if pct < 60:
+                return "#34D399"
+            if pct < 82:
+                return "#FBBF24"
+            return "#F87171"
+        if mode == 1:
+            net_val = str(w.get("net") or "0 Mb/s")[:11]
+            info_lines = str(w.get("net_info") or "").splitlines()
+            down_s = info_lines[0].replace("Down ", "↓ ") if len(info_lines) > 0 else "↓ --"
+            up_s = info_lines[1].replace("Up ", "↑ ") if len(info_lines) > 1 else "↑ --"
+            ping_s = info_lines[2].replace("Ping ", "") if len(info_lines) > 2 else "-- ms"
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+                '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+                '<rect x="14" y="14" width="260" height="260" rx="26" fill="#10141E"/>'
+                '<text x="144" y="54" text-anchor="middle" fill="#38BDF8" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="700" letter-spacing="2">NETWORK</text>'
+                f'<text x="144" y="122" text-anchor="middle" fill="#34D399" font-family="DejaVu Sans,sans-serif" font-size="44" font-weight="700">{ping_s}</text>'
+                '<text x="144" y="150" text-anchor="middle" fill="#64748B" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="700">PING</text>'
+                f'<text x="144" y="200" text-anchor="middle" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="700">{down_s}</text>'
+                f'<text x="144" y="236" text-anchor="middle" fill="#94A3B8" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="700">{up_s}</text>'
+                '</svg>'
+            )
+            return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+        cpu_p = _num(w.get("cpu"))
+        gpu_p = _num(w.get("gpu_usage"))
+        ram_p = _num(w.get("ram"))
+        cpu_t = str(w.get("cpu_temp") or "")
+        gpu_t = str(w.get("gpu_temp") or "")
+        ram_g = str(w.get("ram_gb") or f"{ram_p}%")
+
+        def _bar(y, lbl, sub, pct):
+            bw = max(8, int(round(220.0 * pct / 100.0)))
+            return (
+                f'<text x="34" y="{y}" fill="#94A3B8" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700">{lbl}</text>'
+                f'<text x="254" y="{y}" text-anchor="end" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700">{pct}%  {sub}</text>'
+                f'<rect x="34" y="{y + 12}" width="220" height="14" rx="7" fill="#1E2638"/>'
+                f'<rect x="34" y="{y + 12}" width="{bw}" height="14" rx="7" fill="{_col(pct)}"/>'
+            )
+
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+            '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+            '<rect x="14" y="14" width="260" height="260" rx="26" fill="#10141E"/>'
+            '<text x="144" y="48" text-anchor="middle" fill="#E2E8F0" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700" letter-spacing="2">SYSTEM</text>'
+            + _bar(86, "CPU", cpu_t, cpu_p)
+            + _bar(154, "GPU", gpu_t, gpu_p)
+            + _bar(222, "RAM", ram_g.split("/")[0] + "G" if "/" in ram_g else "", ram_p)
+            + '</svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _refresh_widget_perf(self, force=False):
+        with self._agy_lock:
+            ctxs = list(self._wperf_contexts)
+            mode = self._wperf_mode
+            prev = self._wperf_last_svg
+        if not ctxs:
+            return
+        try:
+            st = http_get_json("/api/state", timeout=2)
+            w = (st.get("widgets") or {}) if isinstance(st, dict) else {}
+            uri = self._render_widget_perf_svg(w, mode)
+            if not force and uri == prev:
+                return
+            with self._agy_lock:
+                self._wperf_last_svg = uri
+            for ctx in ctxs:
+                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+        except Exception:
+            pass
+
+    def _home_widgets_loop(self):
+        tick = 0
+        while self.running:
+            time.sleep(1.0)
+            if not self.running:
+                break
+            tick += 1
+            with self._agy_lock:
+                has_c = bool(self._wclock_contexts)
+                sec_c = self._wclock_show_sec
+                has_w = bool(self._wweather_contexts)
+                has_p = bool(self._wperf_contexts)
+            if has_c and (sec_c or tick % 5 == 0):
+                self._refresh_widget_clock()
+            if has_p and (tick % 3 == 0):
+                self._refresh_widget_perf()
+            if has_w and (tick % 60 == 0):
+                self._refresh_widget_weather()
 
     def _find_agy_bin(self):
         p = shutil.which("agy")
@@ -709,6 +948,7 @@ class OpenDeckBridge:
         threading.Thread(target=self.poll_ipad_server_loop, daemon=True).start()
         threading.Thread(target=self._event_sender_loop, daemon=True).start()
         threading.Thread(target=self._agy_quota_loop, daemon=True).start()
+        threading.Thread(target=self._home_widgets_loop, daemon=True).start()
 
         try:
             while self.running:
@@ -753,6 +993,24 @@ class OpenDeckBridge:
                         if cached_svg:
                             self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
                         threading.Thread(target=self._sync_sunshine_badge, args=(False,), daemon=True).start()
+                    elif act_a == "com.ipad.streamdeck.widget_clock" and ctx:
+                        with self._agy_lock:
+                            self._wclock_contexts.add(ctx)
+                        threading.Thread(target=self._refresh_widget_clock, args=(True,), daemon=True).start()
+                    elif act_a == "com.ipad.streamdeck.widget_weather" and ctx:
+                        with self._agy_lock:
+                            self._wweather_contexts.add(ctx)
+                            cached_svg = self._wweather_last_svg
+                        if cached_svg:
+                            self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
+                        threading.Thread(target=self._refresh_widget_weather, args=(False,), daemon=True).start()
+                    elif act_a == "com.ipad.streamdeck.widget_perf" and ctx:
+                        with self._agy_lock:
+                            self._wperf_contexts.add(ctx)
+                            cached_svg = self._wperf_last_svg
+                        if cached_svg:
+                            self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
+                        threading.Thread(target=self._refresh_widget_perf, args=(True,), daemon=True).start()
                 elif ev == "willDisappear":
                     act_d = msg.get("action")
                     ctx = msg.get("context")
@@ -768,8 +1026,30 @@ class OpenDeckBridge:
                     elif act_d == "com.ipad.streamdeck.sunshine" and ctx:
                         with self._agy_lock:
                             self._sunshine_contexts.discard(ctx)
+                    elif act_d == "com.ipad.streamdeck.widget_clock" and ctx:
+                        with self._agy_lock:
+                            self._wclock_contexts.discard(ctx)
+                    elif act_d == "com.ipad.streamdeck.widget_weather" and ctx:
+                        with self._agy_lock:
+                            self._wweather_contexts.discard(ctx)
+                    elif act_d == "com.ipad.streamdeck.widget_perf" and ctx:
+                        with self._agy_lock:
+                            self._wperf_contexts.discard(ctx)
                 elif ev == "keyDown":
                     act = msg.get("action", "")
+                    if act == "com.ipad.streamdeck.widget_clock":
+                        with self._agy_lock:
+                            self._wclock_show_sec = not self._wclock_show_sec
+                        threading.Thread(target=self._refresh_widget_clock, args=(True,), daemon=True).start()
+                        continue
+                    if act == "com.ipad.streamdeck.widget_weather":
+                        threading.Thread(target=self._refresh_widget_weather, args=(True,), daemon=True).start()
+                        continue
+                    if act == "com.ipad.streamdeck.widget_perf":
+                        with self._agy_lock:
+                            self._wperf_mode = 1 - self._wperf_mode
+                        threading.Thread(target=self._refresh_widget_perf, args=(True,), daemon=True).start()
+                        continue
                     if act == "com.ipad.streamdeck.keepawake":
                         ctx = msg.get("context")
                         if ctx:
