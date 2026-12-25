@@ -8,6 +8,7 @@ iPad 1 (iOS 5.1.1) Ultra-Customizable Stream Deck Server + Native OpenDeck Bridg
 """
 
 import base64
+import glob
 import hashlib
 import io
 import json
@@ -1641,34 +1642,34 @@ def _wrap_agy_html(body_html):
         '<style>'
         '*{box-sizing:border-box;}'
         'html,body{max-width:100%;overflow-x:hidden;background:#090c12;color:#e6edf8;'
-        'font-family:-apple-system,"Helvetica Neue",sans-serif;'
-        'font-size:14.5px;line-height:1.52;margin:0;padding:14px 16px 24px;word-wrap:break-word;overflow-wrap:break-word;}'
-        '.msg{border-radius:14px;padding:12px 15px;margin-bottom:12px;max-width:100%;overflow:hidden;}'
-        '.user{background:-webkit-linear-gradient(135deg,#132b4d,#0f203a);border:1px solid #23497d;}'
+        'font-family:"Helvetica Neue",Helvetica,sans-serif;'
+        'font-size:14.5px;line-height:1.48;margin:0;padding:12px 14px 22px;word-wrap:break-word;}'
+        '.msg{border-radius:6px;padding:10px 13px;margin-bottom:10px;max-width:100%;}'
+        '.user{background:#122747;border:1px solid #244a80;}'
         '.ai{background:#111724;border:1px solid #1e283c;}'
-        '.tgroup{background:#0d121d;border:1px solid #1b2538;border-radius:12px;margin-bottom:11px;overflow:hidden;max-width:100%;}'
-        '.thead{padding:9px 13px;color:#7dd3fc;font-size:12.5px;font-weight:700;cursor:pointer;'
+        '.tgroup{background:#0d121d;border:1px solid #1b2538;border-radius:6px;margin-bottom:9px;max-width:100%;}'
+        '.thead{padding:8px 12px;color:#7dd3fc;font-size:12.5px;font-weight:700;cursor:pointer;'
         '-webkit-tap-highlight-color:rgba(56,189,248,0.18);display:block;}'
         '.thead .arr{display:inline-block;width:0;height:0;margin-right:8px;vertical-align:middle;'
         'border-top:4px solid transparent;border-bottom:4px solid transparent;border-left:6px solid #38bdf8;}'
         '.tgroup.open .thead .arr{border-left:4px solid transparent;border-right:4px solid transparent;'
         'border-top:6px solid #38bdf8;border-bottom:0;}'
-        '.tbody{display:none;border-top:1px solid #182132;padding:8px 13px;background:#080b12;}'
+        '.tbody{display:none;border-top:1px solid #182132;padding:7px 12px;background:#080b12;}'
         '.tgroup.open .tbody{display:block;}'
-        '.trow{font-family:Menlo,Courier,monospace;font-size:11.5px;color:#cbd5e1;padding:4px 0;'
-        'border-bottom:1px solid #131b2b;word-break:break-word;overflow-wrap:break-word;}'
+        '.trow{font-family:Courier,monospace;font-size:11.5px;color:#cbd5e1;padding:3px 0;'
+        'border-bottom:1px solid #131b2b;word-break:break-word;}'
         '.trow:last-child{border-bottom:none;}'
         '.tname{color:#38bdf8;font-weight:700;}'
         '.targ{color:#8fa0b8;}'
-        '.role{font-size:10.5px;font-weight:800;letter-spacing:.9px;margin-bottom:6px;text-transform:uppercase;}'
+        '.role{font-size:10.5px;font-weight:700;letter-spacing:.7px;margin-bottom:5px;text-transform:uppercase;}'
         '.user .role{color:#60a5fa;} .ai .role{color:#34d399;}'
-        'h1,h2,h3{margin:10px 0 6px;color:#fff;} h1{font-size:17.5px;} h2{font-size:16px;} h3{font-size:14.5px;}'
-        'p{margin:0 0 7px;word-break:break-word;} p:last-child{margin-bottom:0;}'
-        'ul{margin:5px 0 7px;padding-left:19px;} li{margin-bottom:4px;word-break:break-word;}'
-        'code{background:#070a10;color:#7dd3fc;padding:2px 6px;border-radius:6px;font-family:Menlo,Courier,monospace;font-size:12.5px;word-break:break-all;}'
-        'pre{background:#06080d;border:1px solid #1b2436;border-radius:10px;padding:10px 12px;overflow-x:hidden;margin:7px 0;max-width:100%;}'
+        'h1,h2,h3{margin:8px 0 5px;color:#fff;} h1{font-size:17px;} h2{font-size:15.5px;} h3{font-size:14.5px;}'
+        'p{margin:0 0 6px;word-break:break-word;} p:last-child{margin-bottom:0;}'
+        'ul{margin:4px 0 6px;padding-left:18px;} li{margin-bottom:3px;word-break:break-word;}'
+        'code{background:#070a10;color:#7dd3fc;padding:1px 5px;font-family:Courier,monospace;font-size:12.5px;word-break:break-all;}'
+        'pre{background:#06080d;border:1px solid #1b2436;padding:8px 10px;margin:6px 0;max-width:100%;}'
         'pre code{background:none;padding:0;color:#dbe4f2;font-size:12px;white-space:pre-wrap;word-break:break-all;}'
-        'blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid #38bdf8;color:#94a3b8;background:#0f141e;}'
+        'blockquote{margin:5px 0;padding:4px 10px;border-left:3px solid #38bdf8;color:#94a3b8;background:#0f141e;}'
         '.lnk{color:#38bdf8;text-decoration:underline;} hr{border:0;border-top:1px solid #222c40;margin:8px 0;}'
         '.empty{color:#64748b;text-align:center;margin-top:40px;font-size:14px;}'
         '</style></head><body>'
@@ -1722,8 +1723,8 @@ def _read_agy_transcript_html(conv_id):
     try:
         sz = os.path.getsize(tpath)
         with open(tpath, "rb") as f:
-            if sz > 524288:
-                f.seek(sz - 524288)
+            if sz > 196608:
+                f.seek(sz - 196608)
                 f.readline()
             raw = f.read().decode("utf-8", "ignore")
         blocks = []
@@ -1769,7 +1770,7 @@ def _read_agy_transcript_html(conv_id):
         _flush_tools()
         if not blocks:
             return _wrap_agy_html('<div class="empty">Session started — waiting for messages...</div>')
-        return _wrap_agy_html("\n".join(blocks[-90:]))
+        return _wrap_agy_html("\n".join(blocks[-28:]))
     except Exception as e:
         return _wrap_agy_html(f'<div class="empty">Could not read transcript: {e}</div>')
 
@@ -1777,14 +1778,85 @@ def _read_agy_transcript_html(conv_id):
 _agy_running_procs = {}  # conv_id -> Popen
 
 
+def _find_agy_pid_for_conv(conv_id):
+    """Return the PID of the running interactive agy process holding presence/<conv_id>.lock, or None."""
+    if IS_WINDOWS or not conv_id or conv_id == "NEW":
+        return None
+    suffix = os.path.join("antigravity-cli", "presence", f"{conv_id}.lock")
+    for fd_path in glob.glob("/proc/[0-9]*/fd/*"):
+        try:
+            target = os.readlink(fd_path)
+            if target.endswith(suffix):
+                return int(fd_path.split("/")[2])
+        except Exception:
+            pass
+    return None
+
+
+def _try_send_via_kitty(conv_id, text):
+    """If conv_id is currently open in a Kitty terminal with remote control enabled, inject live!"""
+    if IS_WINDOWS or not conv_id or conv_id == "NEW" or not shutil.which("kitty"):
+        return False
+    target_pid = _find_agy_pid_for_conv(conv_id)
+    if not target_pid:
+        return False
+    socks = sorted(glob.glob("/tmp/kitty-agy*"))
+    if not socks:
+        return False
+    for sock in socks:
+        try:
+            r = subprocess.run(
+                ["kitty", "@", "--to", f"unix:{sock}", "ls"],
+                capture_output=True, text=True, timeout=2, stdin=subprocess.DEVNULL
+            )
+            if r.returncode != 0 or not r.stdout:
+                continue
+            os_wins = json.loads(r.stdout)
+            for ow in os_wins:
+                for tab in ow.get("tabs", []):
+                    for win in tab.get("windows", []):
+                        pids = {win.get("pid")}
+                        for fp in win.get("foreground_processes", []):
+                            if fp.get("pid"):
+                                pids.add(fp["pid"])
+                        if target_pid in pids:
+                            wid = str(win.get("id"))
+                            clean_txt = text.replace("\r\n", " ").replace("\n", " ")
+                            subprocess.run(
+                                ["kitty", "@", "--to", f"unix:{sock}", "send-text", "--match", f"id:{wid}", "--", clean_txt],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, stdin=subprocess.DEVNULL
+                            )
+                            time.sleep(0.06)
+                            subprocess.run(
+                                ["kitty", "@", "--to", f"unix:{sock}", "send-text", "--match", f"id:{wid}", "\r"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, stdin=subprocess.DEVNULL
+                            )
+                            print(f"[AGY-Send] injected LIVE into Kitty window {wid} (pid {target_pid})!", flush=True)
+                            return True
+        except Exception:
+            pass
+    return False
+
+
 def send_agy_message(conv_id, text):
-    """Send a prompt directly into an existing (or new) local Antigravity session via agy CLI."""
+    """Send a prompt into an existing (live Kitty if open, else agy -p) or new Antigravity session."""
     agy_bin = _find_agy_bin()
     if not agy_bin or not text:
         print(f"[AGY-Send] skipped: bin={agy_bin} text_len={len(text or '')}", flush=True)
         return
     def _run():
         try:
+            # 1) Try live injection into the exact open Kitty terminal running this conversation!
+            if _try_send_via_kitty(conv_id, text):
+                for delay in (0.6, 1.5, 3.0):
+                    time.sleep(delay)
+                    if USB_BRIDGE is not None and USB_BRIDGE.connected and USB_BRIDGE.agy_viewing_id:
+                        d = get_agy_sessions_payload(USB_BRIDGE.agy_viewing_id)
+                        if d:
+                            USB_BRIDGE.push_agy_sessions(d)
+                return
+
+            # 2) Fallback: run via agy CLI (-p) in background
             env = dict(os.environ)
             local_bin = os.path.expanduser("~/.local/bin")
             if local_bin not in env.get("PATH", ""):
