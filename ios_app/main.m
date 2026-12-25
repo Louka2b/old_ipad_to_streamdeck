@@ -77,6 +77,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_AGY_SEND         0x27
 #define MSG_AGY_ACTION       0x28
 #define MSG_SCREEN_CTRL      0x29
+#define MSG_SCREEN_TOUCH     0x2A
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -786,6 +787,118 @@ static UIImage *sharedColorWheelImage(int dim) {
 
 - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event {
     if (_parentScroll) _parentScroll.scrollEnabled = YES;
+}
+@end
+
+// ---------------------------------------------------------------------------
+// Touch-to-Mouse Interactive View for PC Screen Preview (Move, Tap=Click, 2-Finger=RightClick)
+// ---------------------------------------------------------------------------
+@interface ScreenTouchView : UIView {
+    UIImageView *_imageView;
+    id _target;
+    SEL _action;
+    CGPoint _startPt;
+    BOOL _moved;
+    BOOL _twoFinger;
+    double _lastSendTs;
+    uint8_t _lastKind;
+    uint16_t _lastNX;
+    uint16_t _lastNY;
+}
+@property (nonatomic, assign) UIImageView *imageView;
+@property (nonatomic, assign) id target;
+@property (nonatomic, assign) SEL action;
+@property (nonatomic, readonly) uint8_t lastKind;
+@property (nonatomic, readonly) uint16_t lastNX;
+@property (nonatomic, readonly) uint16_t lastNY;
+@end
+
+@implementation ScreenTouchView
+@synthesize imageView = _imageView, target = _target, action = _action, lastKind = _lastKind, lastNX = _lastNX, lastNY = _lastNY;
+
+- (id)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        self.multipleTouchEnabled = YES;
+    }
+    return self;
+}
+
+- (BOOL)computeNormForPoint:(CGPoint)pt outNX:(uint16_t *)outNX outNY:(uint16_t *)outNY {
+    CGRect b = self.bounds;
+    CGRect imgRect = b;
+    if (_imageView && _imageView.image) {
+        CGSize isz = _imageView.image.size;
+        if (isz.width > 1.0f && isz.height > 1.0f && b.size.width > 1.0f && b.size.height > 1.0f) {
+            CGFloat sx = b.size.width / isz.width;
+            CGFloat sy = b.size.height / isz.height;
+            CGFloat sc = MIN(sx, sy);
+            CGFloat rw = isz.width * sc;
+            CGFloat rh = isz.height * sc;
+            imgRect = CGRectMake((b.size.width - rw) * 0.5f, (b.size.height - rh) * 0.5f, rw, rh);
+        }
+    }
+    if (imgRect.size.width < 1.0f || imgRect.size.height < 1.0f) return NO;
+    float nx = (float)((pt.x - imgRect.origin.x) / imgRect.size.width);
+    float ny = (float)((pt.y - imgRect.origin.y) / imgRect.size.height);
+    if (nx < 0.0f) nx = 0.0f;
+    if (nx > 1.0f) nx = 1.0f;
+    if (ny < 0.0f) ny = 0.0f;
+    if (ny > 1.0f) ny = 1.0f;
+    *outNX = (uint16_t)(nx * 65535.0f + 0.5f);
+    *outNY = (uint16_t)(ny * 65535.0f + 0.5f);
+    return YES;
+}
+
+- (void)emitKind:(uint8_t)kind pt:(CGPoint)pt {
+    uint16_t nx = 0, ny = 0;
+    if (![self computeNormForPoint:pt outNX:&nx outNY:&ny]) return;
+    _lastKind = kind;
+    _lastNX = nx;
+    _lastNY = ny;
+    if (_target && _action && [_target respondsToSelector:_action]) {
+        [_target performSelector:_action withObject:self];
+    }
+}
+
+- (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event {
+    NSArray *all = [[event allTouches] allObjects];
+    if ([all count] >= 2) {
+        _twoFinger = YES;
+        CGPoint p = [[all objectAtIndex:0] locationInView:self];
+        [self emitKind:0 pt:p];
+        return;
+    }
+    _twoFinger = NO;
+    _moved = NO;
+    _startPt = [[touches anyObject] locationInView:self];
+    _lastSendTs = CFAbsoluteTimeGetCurrent();
+    [self emitKind:0 pt:_startPt];
+}
+
+- (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event {
+    CGPoint p = [[touches anyObject] locationInView:self];
+    CGFloat dx = p.x - _startPt.x;
+    CGFloat dy = p.y - _startPt.y;
+    if (dx * dx + dy * dy > 196.0f) _moved = YES; // >14px = drag move
+    double now = CFAbsoluteTimeGetCurrent();
+    if (now - _lastSendTs >= 0.016) { // 60 Hz smooth cursor
+        _lastSendTs = now;
+        [self emitKind:0 pt:p];
+    }
+}
+
+- (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event {
+    CGPoint p = [[touches anyObject] locationInView:self];
+    if (_twoFinger) {
+        _twoFinger = NO;
+        [self emitKind:2 pt:p]; // Two-finger tap -> Right Click
+    } else if (!_moved) {
+        [self emitKind:1 pt:p]; // Quick tap -> Left Click
+    } else {
+        [self emitKind:0 pt:p]; // Final cursor position
+    }
 }
 @end
 
@@ -4171,6 +4284,18 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [hdr addSubview:tl];
     [tl release];
 
+    UIButton *newBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    newBtn.frame = CGRectMake(w - 416, 12, 88, 34);
+    newBtn.backgroundColor = [UIColor colorWithRed:0.10f green:0.46f blue:0.32f alpha:1.0f];
+    newBtn.layer.cornerRadius = 17.0f;
+    newBtn.layer.borderWidth = 1.0f;
+    newBtn.layer.borderColor = [UIColor colorWithRed:0.20f green:0.83f blue:0.60f alpha:0.65f].CGColor;
+    newBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
+    [newBtn setTitle:@"+ New" forState:UIControlStateNormal];
+    [newBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [newBtn addTarget:self action:@selector(onNewAgySessionTap) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:newBtn];
+
     _agyStopBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     _agyStopBtn.frame = CGRectMake(w - 318, 12, 86, 34);
     _agyStopBtn.backgroundColor = [UIColor colorWithRed:0.58f green:0.13f blue:0.17f alpha:1.0f];
@@ -4448,6 +4573,23 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agySessScroll.contentSize = CGSizeMake(sw, MAX(n * rowH, _agySessScroll.bounds.size.height));
 }
 
+- (void)onNewAgySessionTap {
+    [_agySelectedId release];
+    _agySelectedId = [@"NEW" retain];
+    _agyLastHtmlHash = 0;
+    _agyLogHdr.text = @"New Conversation";
+    if (_agyStopBtn) _agyStopBtn.hidden = YES;
+    int ww = (int)_agyWebView.bounds.size.width;
+    if (ww < 300) ww = 620;
+    NSString *html = [NSString stringWithFormat:
+        @"<html><body style='width:%dpx;max-width:%dpx;overflow-x:hidden;background:#090c12;color:#8fa0b8;font-family:-apple-system,sans-serif;text-align:center;margin:60px 0 0;padding:0 20px;box-sizing:border-box;'>"
+        @"<div style='font-size:17px;color:#e6edf8;font-weight:700;margin-bottom:8px;'>✦ New Antigravity Session</div>"
+        @"<div>Type your prompt below and tap Send to start a new conversation.</div></body></html>", ww, ww];
+    [_agyWebView loadHTMLString:html baseURL:nil];
+    [self rebuildAgySessionsUI];
+    [_agyInputField becomeFirstResponder];
+}
+
 - (void)onStopAgySessionTap {
     if (!_agySelectedId || [_agySelectedId length] == 0) return;
     NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:_agySelectedId, @"id", @"stop", @"action", nil];
@@ -4621,41 +4763,23 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [self.view insertSubview:_scrPrevOverlay belowSubview:_dimmerView];
     [_scrPrevOverlay release];
 
-    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 54)];
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 46)];
     hdr.backgroundColor = [UIColor colorWithRed:0.055f green:0.068f blue:0.098f alpha:1.0f];
     hdr.opaque = YES;
     [_scrPrevOverlay addSubview:hdr];
     [hdr release];
 
-    _scrPrevTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 12, 240, 30)];
+    _scrPrevTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 8, 520, 30)];
     _scrPrevTitleLbl.backgroundColor = hdr.backgroundColor;
     _scrPrevTitleLbl.opaque = YES;
-    _scrPrevTitleLbl.font = [UIFont boldSystemFontOfSize:18.0f];
-    _scrPrevTitleLbl.textColor = [UIColor whiteColor];
-    _scrPrevTitleLbl.text = @"Screen Preview";
+    _scrPrevTitleLbl.font = [UIFont boldSystemFontOfSize:16.0f];
+    _scrPrevTitleLbl.textColor = [UIColor colorWithRed:0.86f green:0.90f blue:0.97f alpha:1.0f];
+    _scrPrevTitleLbl.text = @"Screen Preview  ·  Drag = Move  ·  Tap = Click  ·  2-Finger = Right Click";
     [hdr addSubview:_scrPrevTitleLbl];
     [_scrPrevTitleLbl release];
 
-    NSArray *scrNames = [NSArray arrayWithObjects:@"DP-1", @"DP-2", @"HDMI-A-1", @"ALL", nil];
-    CGFloat bx = 270.0f;
-    for (NSInteger i = 0; i < (NSInteger)[scrNames count]; i++) {
-        NSString *sn = [scrNames objectAtIndex:i];
-        UIButton *sb = [UIButton buttonWithType:UIButtonTypeCustom];
-        sb.frame = CGRectMake(bx, 11, 96, 32);
-        sb.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.24f alpha:1.0f];
-        sb.layer.cornerRadius = 16.0f;
-        sb.layer.borderWidth = 1.0f;
-        sb.layer.borderColor = [UIColor colorWithRed:0.22f green:0.29f blue:0.42f alpha:1.0f].CGColor;
-        sb.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
-        [sb setTitle:sn forState:UIControlStateNormal];
-        [sb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
-        [sb addTarget:self action:@selector(onPickScreenPreview:) forControlEvents:UIControlEventTouchDown];
-        [hdr addSubview:sb];
-        bx += 104.0f;
-    }
-
     UIButton *cBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    cBtn.frame = CGRectMake(w - 114, 11, 96, 32);
+    cBtn.frame = CGRectMake(w - 114, 7, 96, 32);
     cBtn.backgroundColor = [UIColor colorWithRed:0.65f green:0.16f blue:0.20f alpha:1.0f];
     cBtn.layer.cornerRadius = 16.0f;
     cBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
@@ -4663,20 +4787,30 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [cBtn addTarget:self action:@selector(onCloseScreenPreview) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:cBtn];
 
-    _scrPrevIV = [[UIImageView alloc] initWithFrame:CGRectMake(0, 54, w, h - 54)];
+    CGRect imgFrame = CGRectMake(0, 46, w, h - 46);
+    _scrPrevIV = [[UIImageView alloc] initWithFrame:imgFrame];
     _scrPrevIV.backgroundColor = [UIColor blackColor];
     _scrPrevIV.opaque = YES;
     _scrPrevIV.contentMode = UIViewContentModeScaleAspectFit;
     [_scrPrevOverlay addSubview:_scrPrevIV];
     [_scrPrevIV release];
+
+    ScreenTouchView *stv = [[ScreenTouchView alloc] initWithFrame:imgFrame];
+    stv.imageView = _scrPrevIV;
+    stv.target = self;
+    stv.action = @selector(onScreenTouchEvent:);
+    [_scrPrevOverlay addSubview:stv];
+    [stv release];
 }
 
-- (void)onPickScreenPreview:(UIButton *)sender {
-    NSString *sn = [sender titleForState:UIControlStateNormal];
-    if (!sn) return;
-    _scrPrevTitleLbl.text = [NSString stringWithFormat:@"Screen — %@", sn];
-    NSData *d = [sn dataUsingEncoding:NSUTF8StringEncoding];
-    [self sendFrameType:MSG_SCREEN_CTRL payload:[d bytes] length:(uint32_t)[d length]];
+- (void)onScreenTouchEvent:(ScreenTouchView *)stv {
+    uint8_t buf[5];
+    buf[0] = stv.lastKind;
+    buf[1] = (uint8_t)((stv.lastNX >> 8) & 0xFF);
+    buf[2] = (uint8_t)(stv.lastNX & 0xFF);
+    buf[3] = (uint8_t)((stv.lastNY >> 8) & 0xFF);
+    buf[4] = (uint8_t)(stv.lastNY & 0xFF);
+    [self sendFrameType:MSG_SCREEN_TOUCH payload:buf length:5];
 }
 
 - (void)openScreenPreviewOverlay {

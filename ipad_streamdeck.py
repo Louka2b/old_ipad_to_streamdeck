@@ -1802,11 +1802,14 @@ def send_agy_message(conv_id, text):
             if conv_id:
                 _agy_running_procs[conv_id] = proc
             # Push quick refreshes so iPad sees the new user message immediately!
-            for delay in (0.7, 2.0, 4.0):
+            for delay in (0.8, 2.0, 4.0):
                 time.sleep(delay)
                 if USB_BRIDGE is not None and USB_BRIDGE.connected and USB_BRIDGE.agy_viewing_id:
-                    d = get_agy_sessions_payload(USB_BRIDGE.agy_viewing_id)
+                    sel = "AUTO" if (conv_id == "NEW" or USB_BRIDGE.agy_viewing_id == "NEW") else USB_BRIDGE.agy_viewing_id
+                    d = get_agy_sessions_payload(sel)
                     if d:
+                        if sel == "AUTO" and d.get("selected"):
+                            USB_BRIDGE.agy_viewing_id = d["selected"]
                         USB_BRIDGE.push_agy_sessions(d)
             _, err = proc.communicate()
             if proc.returncode not in (0, -2, -15) and err:
@@ -2719,6 +2722,109 @@ def _queue_monitor_vcp(bus, vcp, val):
 _scr_lock = threading.Lock()
 _scr_cond = threading.Condition(_scr_lock)
 _scr_target = ""  # "" = stopped (0% CPU), else monitor name ("DP-1", "DP-2", "HDMI-A-1", "ALL")
+_scr_cached_mons = []
+_scr_uinput = None
+_scr_uinput_lock = threading.Lock()
+
+
+def _get_uinput_mouse():
+    global _scr_uinput
+    if IS_WINDOWS:
+        return None
+    with _scr_uinput_lock:
+        if _scr_uinput is not None:
+            return _scr_uinput
+        try:
+            from evdev import UInput, AbsInfo, ecodes as e
+            cap = {
+                e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
+                e.EV_ABS: [
+                    (e.ABS_X, AbsInfo(value=0, min=0, max=65535, fuzz=0, flat=0, resolution=0)),
+                    (e.ABS_Y, AbsInfo(value=0, min=0, max=65535, fuzz=0, flat=0, resolution=0)),
+                ],
+            }
+            _scr_uinput = UInput(cap, name="iPad-StreamDeck-TouchPointer")
+            return _scr_uinput
+        except Exception as ex:
+            print("[Screen-Touch] UInput error:", ex, flush=True)
+            return None
+
+
+def _on_screen_touch(kind, nx, ny):
+    """Map normalized (0..1, 0..1) touch on the previewed monitor to exact PC mouse coordinates."""
+    global _scr_cached_mons
+    nx = max(0.0, min(1.0, float(nx)))
+    ny = max(0.0, min(1.0, float(ny)))
+    target = _scr_target
+    if not target:
+        return
+    if not _scr_cached_mons:
+        _scr_cached_mons = _list_pc_monitors()
+    mons = _scr_cached_mons
+
+    # Compute normalized (gx, gy) in 0..1 across the full virtual desktop
+    gx, gy = nx, ny
+    if mons:
+        min_x = min(m["x"] for m in mons)
+        min_y = min(m["y"] for m in mons)
+        max_x = max(m["x"] + m["w"] for m in mons)
+        max_y = max(m["y"] + m["h"] for m in mons)
+        tot_w = max(1, max_x - min_x)
+        tot_h = max(1, max_y - min_y)
+        if target.upper() != "ALL":
+            mon = next((m for m in mons if m["name"].lower() == target.lower()), None)
+            if mon:
+                px = (mon["x"] - min_x) + nx * mon["w"]
+                py = (mon["y"] - min_y) + ny * mon["h"]
+                gx = max(0.0, min(1.0, px / tot_w))
+                gy = max(0.0, min(1.0, py / tot_h))
+
+    ax = int(round(gx * 65535.0))
+    ay = int(round(gy * 65535.0))
+
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            MOUSEEVENTF_MOVE = 0x0001
+            MOUSEEVENTF_LEFTDOWN = 0x0002
+            MOUSEEVENTF_LEFTUP = 0x0004
+            MOUSEEVENTF_RIGHTDOWN = 0x0008
+            MOUSEEVENTF_RIGHTUP = 0x0010
+            MOUSEEVENTF_ABSOLUTE = 0x8000
+            MOUSEEVENTF_VIRTUALDESK = 0x4000
+            u32.mouse_event(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0, 0)
+            if kind == 1:
+                u32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                u32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+            elif kind == 2:
+                u32.mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0)
+                u32.mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
+        except Exception:
+            pass
+        return
+
+    ui = _get_uinput_mouse()
+    if ui is None:
+        return
+    try:
+        from evdev import ecodes as e
+        with _scr_uinput_lock:
+            ui.write(e.EV_ABS, e.ABS_X, ax)
+            ui.write(e.EV_ABS, e.ABS_Y, ay)
+            ui.syn()
+            if kind == 1:
+                ui.write(e.EV_KEY, e.BTN_LEFT, 1)
+                ui.syn()
+                ui.write(e.EV_KEY, e.BTN_LEFT, 0)
+                ui.syn()
+            elif kind == 2:
+                ui.write(e.EV_KEY, e.BTN_RIGHT, 1)
+                ui.syn()
+                ui.write(e.EV_KEY, e.BTN_RIGHT, 0)
+                ui.syn()
+    except Exception:
+        pass
 
 
 def _list_pc_monitors():
@@ -2760,8 +2866,8 @@ def _set_screen_preview(target):
 
 
 def _screen_preview_worker_loop():
+    global _scr_cached_mons
     tmp_path = "/dev/shm/ipad_screen_preview.jpg" if (not IS_WINDOWS and os.path.isdir("/dev/shm")) else os.path.join(os.path.expanduser("~"), ".cache", "ipad_screen_preview.jpg")
-    cached_mons = []
     last_mon_ts = 0.0
     while True:
         with _scr_cond:
@@ -2773,9 +2879,10 @@ def _screen_preview_worker_loop():
             continue
         try:
             now = time.monotonic()
-            if not cached_mons or (now - last_mon_ts) > 15.0:
-                cached_mons = _list_pc_monitors()
+            if not _scr_cached_mons or (now - last_mon_ts) > 15.0:
+                _scr_cached_mons = _list_pc_monitors()
                 last_mon_ts = now
+            cached_mons = _scr_cached_mons
             im = None
             if IS_WINDOWS and HAS_PIL:
                 from PIL import ImageGrab
@@ -3423,6 +3530,7 @@ def _init_usb_bridge():
         "on_agy_send": send_agy_message,
         "on_agy_action": handle_agy_session_action,
         "on_screen_ctrl": _set_screen_preview,
+        "on_screen_touch": _on_screen_touch,
     })
     USB_BRIDGE.start()
 
