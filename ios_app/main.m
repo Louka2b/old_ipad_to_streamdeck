@@ -4286,7 +4286,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [tl release];
 
     UIButton *newBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    newBtn.frame = CGRectMake(w - 416, 12, 88, 34);
+    newBtn.frame = CGRectMake(w - 318, 12, 86, 34);
     newBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.44f blue:0.30f alpha:1.0f];
     newBtn.layer.cornerRadius = 17.0f;
     newBtn.layer.borderWidth = 1.0f;
@@ -4298,7 +4298,7 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [hdr addSubview:newBtn];
 
     _agyStopBtn = [UIButton buttonWithType:UIButtonTypeCustom];
-    _agyStopBtn.frame = CGRectMake(w - 318, 12, 86, 34);
+    _agyStopBtn.frame = CGRectMake(w - 416, 12, 88, 34);
     _agyStopBtn.backgroundColor = [UIColor colorWithRed:0.58f green:0.14f blue:0.18f alpha:1.0f];
     _agyStopBtn.layer.cornerRadius = 17.0f;
     _agyStopBtn.layer.borderWidth = 1.0f;
