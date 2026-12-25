@@ -679,21 +679,21 @@ class OpenDeckBridge:
             return "#F87171"
 
         def _row(y, tag, tag_col, p5, pw):
-            w5 = 0 if p5 is None else max(10, int(round(140.0 * max(0, min(100, p5)) / 100.0)))
-            ww = 0 if pw is None else max(10, int(round(140.0 * max(0, min(100, pw)) / 100.0)))
+            w5 = 0 if p5 is None else max(10, int(round(122.0 * max(0, min(100, p5)) / 100.0)))
+            ww = 0 if pw is None else max(10, int(round(122.0 * max(0, min(100, pw)) / 100.0)))
             t5 = "--" if p5 is None else f"{int(p5)}%"
             tw = "--" if pw is None else f"{int(pw)}%"
             return (
                 f'<rect x="16" y="{y}" width="256" height="106" rx="22" fill="#121722"/>'
-                f'<text x="32" y="{y + 30}" fill="{tag_col}" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="700">{tag}</text>'
-                f'<text x="32" y="{y + 62}" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">5h</text>'
-                f'<rect x="66" y="{y + 48}" width="140" height="14" rx="7" fill="#1E2638"/>'
-                f'<rect x="66" y="{y + 48}" width="{w5}" height="14" rx="7" fill="{_col(p5)}"/>'
-                f'<text x="258" y="{y + 62}" text-anchor="end" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700">{t5}</text>'
-                f'<text x="32" y="{y + 92}" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">7d</text>'
-                f'<rect x="66" y="{y + 78}" width="140" height="14" rx="7" fill="#1E2638"/>'
-                f'<rect x="66" y="{y + 78}" width="{ww}" height="14" rx="7" fill="{_col(pw)}"/>'
-                f'<text x="258" y="{y + 92}" text-anchor="end" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700">{tw}</text>'
+                f'<text x="30" y="{y + 30}" fill="{tag_col}" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="700">{tag}</text>'
+                f'<text x="30" y="{y + 62}" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">5h</text>'
+                f'<rect x="64" y="{y + 48}" width="122" height="14" rx="7" fill="#1E2638"/>'
+                f'<rect x="64" y="{y + 48}" width="{w5}" height="14" rx="7" fill="{_col(p5)}"/>'
+                f'<text x="262" y="{y + 62}" text-anchor="end" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">{t5}</text>'
+                f'<text x="30" y="{y + 92}" fill="#8B97B0" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">7d</text>'
+                f'<rect x="64" y="{y + 78}" width="122" height="14" rx="7" fill="#1E2638"/>'
+                f'<rect x="64" y="{y + 78}" width="{ww}" height="14" rx="7" fill="{_col(pw)}"/>'
+                f'<text x="262" y="{y + 92}" text-anchor="end" fill="#F8FAFC" font-family="DejaVu Sans,sans-serif" font-size="18" font-weight="700">{tw}</text>'
             )
 
         if err_txt:
