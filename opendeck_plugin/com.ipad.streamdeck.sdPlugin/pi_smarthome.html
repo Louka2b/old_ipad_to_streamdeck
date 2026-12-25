@@ -60,7 +60,7 @@ async function loadDevices() {
   try {
     const r = await fetch('http://127.0.0.1:8765/api/smarthome/status');
     const data = await r.json();
-    const devs = (data.devices || []).filter(d => !d.hidden);
+    const devs = (data.devices || []).filter(d => d.enabled !== false);
     const sel = document.getElementById('devSel');
     sel.innerHTML = '';
     const allOpt = document.createElement('option');

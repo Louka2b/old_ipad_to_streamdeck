@@ -3598,23 +3598,39 @@ def _smarthome_quick_toggle(dev_id, mode="toggle"):
     nxt = not cur
     _sh_quick_states[key] = nxt
     try:
-        if dev_id == "__ALL_BOOT__":
-            ev = "boot" if nxt else "shutdown"
-            threading.Thread(target=smart_home.run_event, args=(ev,), daemon=True).start()
-            return {"ok": True, "active": nxt, "name": "All LEDs"}
         cfg = smart_home.load_smarthome_config()
+        if dev_id == "__ALL_BOOT__":
+            trig = "on_boot" if nxt else "on_shutdown"
+            acts = ((cfg.get("automations") or {}).get(trig) or {}).get("actions") or []
+            if acts:
+                threading.Thread(target=smart_home.run_automation, args=(trig, True), daemon=True).start()
+            else:
+                threading.Thread(target=smart_home.control_all, args=("on" if nxt else "off",), daemon=True).start()
+            return {"ok": True, "active": nxt, "name": "All LEDs"}
         dev = next((d for d in (cfg.get("devices") or []) if d.get("id") == dev_id), None)
         name = (dev.get("name") if dev else "") or "LED"
         if not dev:
             return {"ok": False, "active": nxt, "name": name}
-        if mode == "govee_scene" and dev.get("provider") == "govee":
-            if nxt:
-                # Light Blue + ON
-                threading.Thread(target=smart_home.control_device, args=(dev_id, "on", None), daemon=True).start()
-                threading.Thread(target=smart_home.control_device, args=(dev_id, "color", "#38BDF8"), daemon=True).start()
-            else:
-                # Ambilight / video mode
-                threading.Thread(target=smart_home.control_device, args=(dev_id, "ambilight", None), daemon=True).start()
+        if mode == "govee_scene" and dev.get("brand") == "govee":
+            def _do_govee():
+                if nxt:
+                    smart_home.control_device(dev_id, "on", None)
+                    smart_home.control_device(dev_id, "color", "#38BDF8")
+                else:
+                    # Prefer the user's configured shutdown Ambilight action for this device
+                    sd_acts = ((cfg.get("automations") or {}).get("on_shutdown") or {}).get("actions") or []
+                    ambi = next((a for a in sd_acts if a.get("device_id") == dev_id and a.get("action") in ("work_mode", "snapshot")), None)
+                    if ambi:
+                        smart_home.control_device(dev_id, ambi["action"], ambi.get("value"))
+                    else:
+                        # Fallback: find a video/ambilight work_mode or turn off
+                        wms = dev.get("work_modes") or []
+                        vm = next((w for w in wms if "video" in str(w.get("name", "")).lower() or "ambi" in str(w.get("name", "")).lower()), None)
+                        if vm:
+                            smart_home.control_device(dev_id, "work_mode", {"workMode": vm.get("value", 21), "modeValue": 0})
+                        else:
+                            smart_home.control_device(dev_id, "off", None)
+            threading.Thread(target=_do_govee, daemon=True).start()
         else:
             act = "on" if nxt else "off"
             threading.Thread(target=smart_home.control_device, args=(dev_id, act, None), daemon=True).start()
