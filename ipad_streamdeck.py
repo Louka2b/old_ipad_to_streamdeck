@@ -438,23 +438,27 @@ def decode_image_for_ios5(data_uri):
         elif "image/gif" in header:
             ctype = "image/gif"
         res = (raw, ctype)
-        # Compress non-SVG icons to 144x144 opaque JPEG (~5KB vs ~45KB PNG) for 5x faster Wi-Fi & A4 decode!
+        # Render crisp 180x180 (exact iPad button size) with LANCZOS + lossless PNG for sharp UI/text icons!
         if HAS_PIL and ctype != "image/svg+xml":
             im = Image.open(io.BytesIO(raw))
-            if im.width > 144 or im.height > 144:
-                im.thumbnail((144, 144), Image.BILINEAR)
+            if im.width > 180 or im.height > 180:
+                im.thumbnail((180, 180), Image.LANCZOS)
             if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
                 im = im.convert("RGBA")
-                bg = Image.new("RGB", im.size, (11, 13, 18))
+                bg = Image.new("RGB", im.size, (10, 11, 14))
                 bg.paste(im, mask=im.split()[3])
                 im = bg
             elif im.mode != "RGB":
                 im = im.convert("RGB")
-            buf = io.BytesIO()
-            im.save(buf, format="JPEG", quality=92, subsampling=0, optimize=False)
-            jpg = buf.getvalue()
-            if len(jpg) < len(raw) or "webp" in header:
-                res = (jpg, "image/jpeg")
+            pbuf = io.BytesIO()
+            im.save(pbuf, format="PNG", compress_level=4)
+            png_bytes = pbuf.getvalue()
+            if len(png_bytes) <= 28672:
+                res = (png_bytes, "image/png")
+            else:
+                jbuf = io.BytesIO()
+                im.save(jbuf, format="JPEG", quality=94, subsampling=0, optimize=False)
+                res = (jbuf.getvalue(), "image/jpeg")
         _decoded_uri_cache[key] = res
         _decoded_uri_order.append(key)
         if len(_decoded_uri_order) > 512:
