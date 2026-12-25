@@ -4253,9 +4253,14 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_agyLogHdr release];
 
     _agyWebView = [[UIWebView alloc] initWithFrame:CGRectMake(10, 42, rightW - 20, ph - 42.0f - 58.0f)];
-    _agyWebView.backgroundColor = [UIColor colorWithRed:0.043f green:0.055f blue:0.078f alpha:1.0f];
+    _agyWebView.backgroundColor = [UIColor colorWithRed:0.035f green:0.047f blue:0.071f alpha:1.0f];
     _agyWebView.opaque = YES;
     _agyWebView.scalesPageToFit = NO;
+    if ([_agyWebView respondsToSelector:@selector(scrollView)]) {
+        _agyWebView.scrollView.showsHorizontalScrollIndicator = NO;
+        _agyWebView.scrollView.alwaysBounceHorizontal = NO;
+        _agyWebView.scrollView.bounces = YES;
+    }
     [_agyRightCard addSubview:_agyWebView];
     [_agyWebView release];
 
@@ -4324,6 +4329,10 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         _agyInputBar.frame = CGRectMake(10, ph - 52.0f, iw, 44.0f);
         _agyInputField.frame = CGRectMake(0, 3, iw - 92.0f, 38.0f);
         _agySendBtn.frame = CGRectMake(iw - 84.0f, 3, 84.0f, 38.0f);
+    } completion:^(BOOL finished) {
+        int ww = (int)iw;
+        NSString *js = [NSString stringWithFormat:@"document.documentElement.style.width='%dpx';document.documentElement.style.maxWidth='%dpx';document.body.style.width='%dpx';document.body.style.maxWidth='%dpx';window.scrollTo(0,window.pageYOffset);", ww, ww, ww, ww];
+        [_agyWebView stringByEvaluatingJavaScriptFromString:js];
     }];
 }
 
@@ -5291,7 +5300,13 @@ static int recv_exact(int fd, void *buf, size_t n) {
                                 uint64_t hh = hd ? fnv1a_64((const uint8_t *)[hd bytes], (uint32_t)[hd length]) : 0;
                                 if (hh != _agyLastHtmlHash) {
                                     _agyLastHtmlHash = hh;
-                                    [_agyWebView loadHTMLString:htmlDoc baseURL:nil];
+                                    int ww = (int)_agyWebView.bounds.size.width;
+                                    if (ww < 300) ww = 620;
+                                    NSString *vp = [NSString stringWithFormat:@"width=%d,initial-scale=1,maximum-scale=1,user-scalable=no", ww];
+                                    NSString *sized = [htmlDoc stringByReplacingOccurrencesOfString:@"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" withString:vp];
+                                    NSString *wCss = [NSString stringWithFormat:@"<style>html,body{width:%dpx!important;max-width:%dpx!important;overflow-x:hidden!important;}</style></head>", ww, ww];
+                                    sized = [sized stringByReplacingOccurrencesOfString:@"</head>" withString:wCss];
+                                    [_agyWebView loadHTMLString:sized baseURL:nil];
                                 }
                             }
                             [self rebuildAgySessionsUI];
