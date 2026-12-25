@@ -1856,16 +1856,21 @@ def send_agy_message(conv_id, text):
                             USB_BRIDGE.push_agy_sessions(d)
                 return
 
-            # 2) Fallback: run via agy CLI (-p) in background
+            # 2) Fallback: run via agy CLI (-p) in its own independent systemd scope
+            #    so restarting ipad-streamdeck.service NEVER kills a running turn,
+            #    and --dangerously-skip-permissions prevents headless permission stalls.
             env = dict(os.environ)
             local_bin = os.path.expanduser("~/.local/bin")
             if local_bin not in env.get("PATH", ""):
                 env["PATH"] = local_bin + os.pathsep + env.get("PATH", "/usr/local/bin:/usr/bin")
-            cmd = [agy_bin]
+            cmd = []
+            if not IS_WINDOWS and shutil.which("systemd-run"):
+                cmd += ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]
+            cmd += [agy_bin]
             if conv_id and conv_id != "NEW":
                 cmd += ["--conversation", conv_id]
-            cmd += ["--mode", "auto", "-p", text]
-            print(f"[AGY-Send] running: {cmd[:4]} ...", flush=True)
+            cmd += ["--mode", "auto", "--dangerously-skip-permissions", "-p", text]
+            print(f"[AGY-Send] running: {cmd[:6]} ...", flush=True)
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
@@ -1873,6 +1878,7 @@ def send_agy_message(conv_id, text):
                 stderr=subprocess.PIPE,
                 cwd=BASE_DIR,
                 env=env,
+                start_new_session=True,
             )
             if conv_id:
                 _agy_running_procs[conv_id] = proc
@@ -1889,6 +1895,11 @@ def send_agy_message(conv_id, text):
             _, err = proc.communicate()
             if proc.returncode not in (0, -2, -15) and err:
                 print("[AGY-Send] stderr:", err.decode("utf-8", "ignore")[:240], flush=True)
+            # Final forced refresh when the turn finishes so iPad never misses the final answer!
+            if USB_BRIDGE is not None and USB_BRIDGE.connected and USB_BRIDGE.agy_viewing_id:
+                d = get_agy_sessions_payload(USB_BRIDGE.agy_viewing_id)
+                if d:
+                    USB_BRIDGE.push_agy_sessions(d, force=True)
         except Exception as e:
             print("[AGY-Send] err:", e, flush=True)
     threading.Thread(target=_run, daemon=True).start()
