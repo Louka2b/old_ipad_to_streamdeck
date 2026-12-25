@@ -2625,6 +2625,19 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                 body = self._read_json_body()
                 act = (body.get("action") or "toggle").lower()
                 if act == "status":
+                    active = _get_sunshine_state()
+                elif act == "on":
+                    active = _set_sunshine_state(True)
+                elif act == "off":
+                    active = _set_sunshine_state(False)
+                else:
+                    active = _set_sunshine_state(not _get_sunshine_state())
+                self._send_json({"ok": True, "active": active})
+
+            elif path == "/api/system/sunshine":
+                body = self._read_json_body()
+                act = (body.get("action") or "toggle").lower()
+                if act == "status":
                     active = _is_sunshine_running()
                 elif act == "on":
                     active = _set_sunshine_state(True)
@@ -3316,6 +3329,94 @@ def _set_sunshine_state(enable):
                 time.sleep(0.2)
                 if not _get_sunshine_state():
                     break
+        return _get_sunshine_state()
+
+
+_sunshine_lock = threading.Lock()
+
+
+def _get_sunshine_state():
+    if IS_WINDOWS:
+        try:
+            r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq sunshine.exe"], capture_output=True, text=True, timeout=2)
+            return "sunshine.exe" in (r.stdout or "").lower()
+        except Exception:
+            return False
+    try:
+        if shutil.which("flatpak"):
+            r = subprocess.run(["flatpak", "ps", "--columns=application"], capture_output=True, text=True, timeout=2)
+            if "dev.lizardbyte.app.Sunshine" in (r.stdout or ""):
+                return True
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["pgrep", "-x", "sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5)
+        if r.returncode == 0:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _set_sunshine_state(enable):
+    enable = bool(enable)
+    with _sunshine_lock:
+        if IS_WINDOWS:
+            try:
+                if enable:
+                    r = subprocess.run(["net", "start", "SunshineService"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+                    if r.returncode != 0:
+                        for cand in (r"C:\Program Files\Sunshine\sunshine.exe", r"C:\Program Files (x86)\Sunshine\sunshine.exe"):
+                            if os.path.isfile(cand):
+                                subprocess.Popen([cand], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                break
+                else:
+                    subprocess.run(["net", "stop", "SunshineService"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+                    subprocess.run(["taskkill", "/IM", "sunshine.exe", "/F"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            except Exception:
+                pass
+            time.sleep(0.6)
+            return _get_sunshine_state()
+
+        if enable:
+            if not _get_sunshine_state():
+                use_flatpak = False
+                if shutil.which("flatpak"):
+                    try:
+                        r = subprocess.run(["flatpak", "info", "dev.lizardbyte.app.Sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+                        use_flatpak = (r.returncode == 0)
+                    except Exception:
+                        pass
+                cmd = []
+                if shutil.which("systemd-run"):
+                    cmd += ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]
+                if use_flatpak:
+                    cmd += ["flatpak", "run", "dev.lizardbyte.app.Sunshine"]
+                elif shutil.which("sunshine"):
+                    cmd += [shutil.which("sunshine")]
+                else:
+                    return False
+                try:
+                    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                    print("[Sunshine] STARTING:", cmd, flush=True)
+                except Exception as ex:
+                    print("[Sunshine] start err:", ex, flush=True)
+                for _ in range(10):
+                    time.sleep(0.25)
+                    if _get_sunshine_state():
+                        return True
+        else:
+            try:
+                if shutil.which("flatpak"):
+                    subprocess.run(["flatpak", "kill", "dev.lizardbyte.app.Sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+                subprocess.run(["pkill", "-x", "sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+                print("[Sunshine] STOPPED", flush=True)
+            except Exception:
+                pass
+            for _ in range(8):
+                time.sleep(0.2)
+                if not _get_sunshine_state():
+                    return False
         return _get_sunshine_state()
 
 
