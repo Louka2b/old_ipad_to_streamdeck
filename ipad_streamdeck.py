@@ -1640,31 +1640,31 @@ def _wrap_agy_html(body_html):
         '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">'
         '<style>'
         '*{box-sizing:border-box;}'
-        'html,body{max-width:100%;overflow-x:hidden;background:#0b0e14;color:#e5ebf5;'
+        'html,body{max-width:100%;overflow-x:hidden;background:#090c12;color:#e6edf8;'
         'font-family:-apple-system,"Helvetica Neue",sans-serif;'
-        'font-size:14px;line-height:1.48;margin:0;padding:12px 14px 20px;word-wrap:break-word;overflow-wrap:break-word;}'
-        '.msg{border-radius:12px;padding:10px 13px;margin-bottom:10px;max-width:100%;overflow:hidden;}'
-        '.user{background:#12253f;border:1px solid #1f3c66;}'
-        '.ai{background:#141a26;border:1px solid #222c40;}'
-        '.tgroup{background:#0f1420;border:1px solid #1e283b;border-radius:10px;margin-bottom:10px;overflow:hidden;max-width:100%;}'
-        '.thead{padding:8px 11px;color:#7dd3fc;font-size:12.5px;font-weight:600;cursor:pointer;'
+        'font-size:14.5px;line-height:1.52;margin:0;padding:14px 16px 24px;word-wrap:break-word;overflow-wrap:break-word;}'
+        '.msg{border-radius:14px;padding:12px 15px;margin-bottom:12px;max-width:100%;overflow:hidden;}'
+        '.user{background:-webkit-linear-gradient(135deg,#132b4d,#0f203a);border:1px solid #23497d;}'
+        '.ai{background:#111724;border:1px solid #1e283c;}'
+        '.tgroup{background:#0d121d;border:1px solid #1b2538;border-radius:12px;margin-bottom:11px;overflow:hidden;max-width:100%;}'
+        '.thead{padding:9px 13px;color:#7dd3fc;font-size:12.5px;font-weight:700;cursor:pointer;'
         '-webkit-tap-highlight-color:rgba(56,189,248,0.18);display:block;}'
-        '.thead .arr{display:inline-block;width:14px;color:#38bdf8;}'
-        '.tbody{display:none;border-top:1px solid #1a2334;padding:7px 11px;background:#0a0e17;}'
+        '.thead .arr{display:inline-block;width:15px;color:#38bdf8;}'
+        '.tbody{display:none;border-top:1px solid #182132;padding:8px 13px;background:#080b12;}'
         '.tgroup.open .tbody{display:block;}'
-        '.trow{font-family:Menlo,Courier,monospace;font-size:11.5px;color:#cbd5e1;padding:3px 0;'
-        'border-bottom:1px solid #131a28;word-break:break-word;overflow-wrap:break-word;}'
+        '.trow{font-family:Menlo,Courier,monospace;font-size:11.5px;color:#cbd5e1;padding:4px 0;'
+        'border-bottom:1px solid #131b2b;word-break:break-word;overflow-wrap:break-word;}'
         '.trow:last-child{border-bottom:none;}'
         '.tname{color:#38bdf8;font-weight:700;}'
-        '.targ{color:#94a3b8;}'
-        '.role{font-size:10.5px;font-weight:700;letter-spacing:.7px;margin-bottom:5px;text-transform:uppercase;}'
+        '.targ{color:#8fa0b8;}'
+        '.role{font-size:10.5px;font-weight:800;letter-spacing:.9px;margin-bottom:6px;text-transform:uppercase;}'
         '.user .role{color:#60a5fa;} .ai .role{color:#34d399;}'
-        'h1,h2,h3{margin:8px 0 5px;color:#fff;} h1{font-size:17px;} h2{font-size:15.5px;} h3{font-size:14.5px;}'
-        'p{margin:0 0 6px;word-break:break-word;} p:last-child{margin-bottom:0;}'
-        'ul{margin:4px 0 6px;padding-left:18px;} li{margin-bottom:3px;word-break:break-word;}'
-        'code{background:#090c12;color:#7dd3fc;padding:1px 5px;border-radius:5px;font-family:Menlo,Courier,monospace;font-size:12.5px;word-break:break-all;}'
-        'pre{background:#070a10;border:1px solid #1e2638;border-radius:8px;padding:9px 10px;overflow-x:hidden;margin:6px 0;max-width:100%;}'
-        'pre code{background:none;padding:0;color:#cbd5e1;font-size:12px;white-space:pre-wrap;word-break:break-all;}'
+        'h1,h2,h3{margin:10px 0 6px;color:#fff;} h1{font-size:17.5px;} h2{font-size:16px;} h3{font-size:14.5px;}'
+        'p{margin:0 0 7px;word-break:break-word;} p:last-child{margin-bottom:0;}'
+        'ul{margin:5px 0 7px;padding-left:19px;} li{margin-bottom:4px;word-break:break-word;}'
+        'code{background:#070a10;color:#7dd3fc;padding:2px 6px;border-radius:6px;font-family:Menlo,Courier,monospace;font-size:12.5px;word-break:break-all;}'
+        'pre{background:#06080d;border:1px solid #1b2436;border-radius:10px;padding:10px 12px;overflow-x:hidden;margin:7px 0;max-width:100%;}'
+        'pre code{background:none;padding:0;color:#dbe4f2;font-size:12px;white-space:pre-wrap;word-break:break-all;}'
         'blockquote{margin:6px 0;padding:4px 10px;border-left:3px solid #38bdf8;color:#94a3b8;background:#0f141e;}'
         '.lnk{color:#38bdf8;text-decoration:underline;} hr{border:0;border-top:1px solid #222c40;margin:8px 0;}'
         '.empty{color:#64748b;text-align:center;margin-top:40px;font-size:14px;}'
@@ -1779,30 +1779,40 @@ def send_agy_message(conv_id, text):
     """Send a prompt directly into an existing (or new) local Antigravity session via agy CLI."""
     agy_bin = _find_agy_bin()
     if not agy_bin or not text:
+        print(f"[AGY-Send] skipped: bin={agy_bin} text_len={len(text or '')}", flush=True)
         return
     def _run():
         try:
+            env = dict(os.environ)
+            local_bin = os.path.expanduser("~/.local/bin")
+            if local_bin not in env.get("PATH", ""):
+                env["PATH"] = local_bin + os.pathsep + env.get("PATH", "/usr/local/bin:/usr/bin")
             cmd = [agy_bin]
             if conv_id and conv_id != "NEW":
                 cmd += ["--conversation", conv_id]
-            cmd += ["--print", text]
+            cmd += ["--mode", "auto", "-p", text]
+            print(f"[AGY-Send] running: {cmd[:4]} ...", flush=True)
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 cwd=BASE_DIR,
+                env=env,
             )
             if conv_id:
                 _agy_running_procs[conv_id] = proc
             # Push quick refreshes so iPad sees the new user message immediately!
-            for delay in (0.6, 1.8):
+            for delay in (0.7, 2.0, 4.0):
                 time.sleep(delay)
                 if USB_BRIDGE is not None and USB_BRIDGE.connected and USB_BRIDGE.agy_viewing_id:
                     d = get_agy_sessions_payload(USB_BRIDGE.agy_viewing_id)
                     if d:
                         USB_BRIDGE.push_agy_sessions(d)
-        except Exception:
-            pass
+            _, err = proc.communicate()
+            if proc.returncode not in (0, -2, -15) and err:
+                print("[AGY-Send] stderr:", err.decode("utf-8", "ignore")[:240], flush=True)
+        except Exception as e:
+            print("[AGY-Send] err:", e, flush=True)
     threading.Thread(target=_run, daemon=True).start()
 
 

@@ -4132,35 +4132,45 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_agyOverlay release];
 
     UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 58)];
-    hdr.backgroundColor = [UIColor colorWithRed:0.060f green:0.072f blue:0.102f alpha:1.0f];
+    hdr.backgroundColor = [UIColor colorWithRed:0.055f green:0.068f blue:0.098f alpha:1.0f];
     hdr.opaque = YES;
     [_agyOverlay addSubview:hdr];
     [hdr release];
 
+    UIView *hdrSep = [[UIView alloc] initWithFrame:CGRectMake(0, 57, w, 1)];
+    hdrSep.backgroundColor = [UIColor colorWithRed:0.13f green:0.17f blue:0.25f alpha:1.0f];
+    hdrSep.opaque = YES;
+    [hdr addSubview:hdrSep];
+    [hdrSep release];
+
     _agyCollapseBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     _agyCollapseBtn.frame = CGRectMake(16, 12, 38, 34);
-    _agyCollapseBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.18f blue:0.26f alpha:1.0f];
-    _agyCollapseBtn.layer.cornerRadius = 9.0f;
+    _agyCollapseBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.15f blue:0.23f alpha:1.0f];
+    _agyCollapseBtn.layer.cornerRadius = 10.0f;
+    _agyCollapseBtn.layer.borderWidth = 1.0f;
+    _agyCollapseBtn.layer.borderColor = [UIColor colorWithRed:0.20f green:0.27f blue:0.39f alpha:1.0f].CGColor;
     _agyCollapseBtn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0f];
     [_agyCollapseBtn setTitle:@"◀" forState:UIControlStateNormal];
-    [_agyCollapseBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [_agyCollapseBtn setTitleColor:[UIColor colorWithRed:0.31f green:0.76f blue:0.97f alpha:1.0f] forState:UIControlStateNormal];
     [_agyCollapseBtn addTarget:self action:@selector(onToggleAgySidebar) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:_agyCollapseBtn];
 
     UILabel *tl = [[UILabel alloc] initWithFrame:CGRectMake(64, 13, 420, 32)];
     tl.backgroundColor = hdr.backgroundColor;
     tl.opaque = YES;
-    tl.font = [UIFont boldSystemFontOfSize:21.0f];
-    tl.textColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
-    tl.text = @"Antigravity — Local Sessions";
+    tl.font = [UIFont boldSystemFontOfSize:20.0f];
+    tl.textColor = [UIColor colorWithRed:0.92f green:0.95f blue:1.0f alpha:1.0f];
+    tl.text = @"✦  Antigravity";
     [hdr addSubview:tl];
     [tl release];
 
     _agyStopBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     _agyStopBtn.frame = CGRectMake(w - 318, 12, 86, 34);
-    _agyStopBtn.backgroundColor = [UIColor colorWithRed:0.76f green:0.18f blue:0.22f alpha:1.0f];
-    _agyStopBtn.layer.cornerRadius = 10.0f;
-    _agyStopBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    _agyStopBtn.backgroundColor = [UIColor colorWithRed:0.58f green:0.13f blue:0.17f alpha:1.0f];
+    _agyStopBtn.layer.cornerRadius = 17.0f;
+    _agyStopBtn.layer.borderWidth = 1.0f;
+    _agyStopBtn.layer.borderColor = [UIColor colorWithRed:0.92f green:0.34f blue:0.38f alpha:0.65f].CGColor;
+    _agyStopBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
     [_agyStopBtn setTitle:@"■ Stop" forState:UIControlStateNormal];
     [_agyStopBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
     _agyStopBtn.hidden = YES;
@@ -4169,18 +4179,22 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 
     UIButton *refBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     refBtn.frame = CGRectMake(w - 222, 12, 94, 34);
-    refBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.38f blue:0.74f alpha:1.0f];
-    refBtn.layer.cornerRadius = 10.0f;
-    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
-    [refBtn setTitle:@"Refresh" forState:UIControlStateNormal];
+    refBtn.backgroundColor = [UIColor colorWithRed:0.11f green:0.32f blue:0.62f alpha:1.0f];
+    refBtn.layer.cornerRadius = 17.0f;
+    refBtn.layer.borderWidth = 1.0f;
+    refBtn.layer.borderColor = [UIColor colorWithRed:0.24f green:0.58f blue:0.94f alpha:0.65f].CGColor;
+    refBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
+    [refBtn setTitle:@"↻ Sync" forState:UIControlStateNormal];
     [refBtn addTarget:self action:@selector(onRefreshAgySessions) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:refBtn];
 
     UIButton *cBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     cBtn.frame = CGRectMake(w - 118, 12, 98, 34);
-    cBtn.backgroundColor = [UIColor colorWithRed:0.16f green:0.20f blue:0.28f alpha:1.0f];
-    cBtn.layer.cornerRadius = 10.0f;
-    cBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    cBtn.backgroundColor = [UIColor colorWithRed:0.13f green:0.16f blue:0.24f alpha:1.0f];
+    cBtn.layer.cornerRadius = 17.0f;
+    cBtn.layer.borderWidth = 1.0f;
+    cBtn.layer.borderColor = [UIColor colorWithRed:0.24f green:0.29f blue:0.40f alpha:1.0f].CGColor;
+    cBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
     [cBtn setTitle:@"Close" forState:UIControlStateNormal];
     [cBtn addTarget:self action:@selector(onCloseAgyOverlay) forControlEvents:UIControlEventTouchDown];
     [hdr addSubview:cBtn];
@@ -4257,7 +4271,15 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agyInputField.textColor = [UIColor whiteColor];
     _agyInputField.font = [UIFont systemFontOfSize:14.5f];
     _agyInputField.placeholder = @"Message Antigravity...";
-    _agyInputField.borderStyle = UITextBorderStyleRoundedRect;
+    _agyInputField.borderStyle = UITextBorderStyleNone;
+    _agyInputField.contentVerticalAlignment = UIControlContentVerticalAlignmentCenter;
+    _agyInputField.layer.cornerRadius = 9.0f;
+    _agyInputField.layer.borderWidth = 1.5f;
+    _agyInputField.layer.borderColor = [UIColor colorWithRed:0.20f green:0.26f blue:0.38f alpha:1.0f].CGColor;
+    UIView *padV = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 38)];
+    _agyInputField.leftView = padV;
+    _agyInputField.leftViewMode = UITextFieldViewModeAlways;
+    [padV release];
     _agyInputField.returnKeyType = UIReturnKeySend;
     _agyInputField.autocorrectionType = UITextAutocorrectionTypeNo;
     _agyInputField.delegate = self;
@@ -4364,6 +4386,15 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         lp.minimumPressDuration = 0.45;
         [row addGestureRecognizer:lp];
         [lp release];
+
+        if (isSel) {
+            UIView *accentBar = [[UIView alloc] initWithFrame:CGRectMake(0, 6, 3.5f, rowH - 14.0f)];
+            accentBar.backgroundColor = [UIColor colorWithRed:0.22f green:0.74f blue:0.97f alpha:1.0f];
+            accentBar.opaque = YES;
+            accentBar.userInteractionEnabled = NO;
+            [row addSubview:accentBar];
+            [accentBar release];
+        }
 
         UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(10, 14, 10, 10)];
         dot.backgroundColor = isAct
