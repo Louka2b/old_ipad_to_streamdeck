@@ -787,7 +787,7 @@ static UIImage *sharedColorWheelImage(int dim) {
 }
 @end
 
-@interface DeckViewController : UIViewController <UITextFieldDelegate, UIActionSheetDelegate> {
+@interface DeckViewController : UIViewController <UITextFieldDelegate, UIActionSheetDelegate, UIAlertViewDelegate> {
     UIView *_topHeader;
     UIView *_battFill;
     UILabel *_battLabel;
@@ -891,6 +891,7 @@ static UIImage *sharedColorWheelImage(int dim) {
     NSArray *_agySessions;
     NSString *_agySelectedId;
     NSString *_agyMenuConvId;
+    NSString *_agyMenuTitle;
     BOOL _agyMenuIsPinned;
     BOOL _agyMenuIsActive;
     uint64_t _agyLastHtmlHash;
@@ -4361,6 +4362,8 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agyMenuIsPinned = [[s objectForKey:@"pinned"] boolValue];
     _agyMenuIsActive = [[s objectForKey:@"status"] isEqualToString:@"active"];
     NSString *title = [s objectForKey:@"title"] ?: @"Conversation";
+    [_agyMenuTitle release];
+    _agyMenuTitle = [title retain];
     NSString *pinTitle = _agyMenuIsPinned ? @"Unpin" : @"Pin to Top";
     UIActionSheet *sheet = nil;
     if (_agyMenuIsActive) {
@@ -4368,13 +4371,13 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
                                             delegate:self
                                    cancelButtonTitle:@"Cancel"
                               destructiveButtonTitle:@"Delete Conversation"
-                                   otherButtonTitles:pinTitle, @"Stop Session", nil];
+                                   otherButtonTitles:pinTitle, @"Rename", @"Stop Session", nil];
     } else {
         sheet = [[UIActionSheet alloc] initWithTitle:title
                                             delegate:self
                                    cancelButtonTitle:@"Cancel"
                               destructiveButtonTitle:@"Delete Conversation"
-                                   otherButtonTitles:pinTitle, nil];
+                                   otherButtonTitles:pinTitle, @"Rename", nil];
     }
     sheet.actionSheetStyle = UIActionSheetStyleBlackTranslucent;
     [sheet showFromRect:gr.view.bounds inView:gr.view animated:YES];
@@ -4383,12 +4386,27 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
 
 - (void)actionSheet:(UIActionSheet *)actionSheet clickedButtonAtIndex:(NSInteger)buttonIndex {
     if (!_agyMenuConvId || [_agyMenuConvId length] == 0) return;
+    if (buttonIndex == actionSheet.firstOtherButtonIndex + 1) {
+        // Rename prompt
+        UIAlertView *av = [[UIAlertView alloc] initWithTitle:@"Rename Conversation"
+                                                     message:nil
+                                                    delegate:self
+                                           cancelButtonTitle:@"Cancel"
+                                           otherButtonTitles:@"Save", nil];
+        av.alertViewStyle = UIAlertViewStylePlainTextInput;
+        UITextField *tf = [av textFieldAtIndex:0];
+        tf.text = _agyMenuTitle ?: @"";
+        tf.placeholder = @"New conversation title";
+        [av show];
+        [av release];
+        return;
+    }
     NSString *act = nil;
     if (buttonIndex == actionSheet.destructiveButtonIndex) {
         act = @"delete";
     } else if (buttonIndex == actionSheet.firstOtherButtonIndex) {
         act = _agyMenuIsPinned ? @"unpin" : @"pin";
-    } else if (_agyMenuIsActive && buttonIndex == actionSheet.firstOtherButtonIndex + 1) {
+    } else if (_agyMenuIsActive && buttonIndex == actionSheet.firstOtherButtonIndex + 2) {
         act = @"stop";
     }
     if (act) {
@@ -4396,6 +4414,25 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
         if (jd && [jd length] > 0) {
             [self sendFrameType:MSG_AGY_ACTION payload:[jd bytes] length:(uint32_t)[jd length]];
+        }
+    }
+    [_agyMenuConvId release];
+    _agyMenuConvId = nil;
+}
+
+- (void)alertView:(UIAlertView *)alertView clickedButtonAtIndex:(NSInteger)buttonIndex {
+    if (buttonIndex == 1 && _agyMenuConvId && [_agyMenuConvId length] > 0) {
+        UITextField *tf = [alertView textFieldAtIndex:0];
+        NSString *newTitle = [tf.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (newTitle && [newTitle length] > 0) {
+            NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:
+                _agyMenuConvId, @"id",
+                @"rename", @"action",
+                newTitle, @"title", nil];
+            NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+            if (jd && [jd length] > 0) {
+                [self sendFrameType:MSG_AGY_ACTION payload:[jd bytes] length:(uint32_t)[jd length]];
+            }
         }
     }
     [_agyMenuConvId release];

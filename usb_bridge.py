@@ -593,10 +593,11 @@ class USBDeckBridge:
                             obj = json.loads(payload.decode("utf-8", "ignore"))
                             cid = (obj.get("id") or "").strip()
                             act = (obj.get("action") or "").strip()
+                            ttl = (obj.get("title") or "").strip()
                             if cid and act:
-                                def _do_act(c=cid, a=act):
+                                def _do_act(c=cid, a=act, t=ttl):
                                     try:
-                                        self.cb["on_agy_action"](c, a)
+                                        self.cb["on_agy_action"](c, a, t)
                                         if self.connected and "get_agy_sessions" in self.cb:
                                             sel = "AUTO" if a == "delete" else (self.agy_viewing_id or "AUTO")
                                             d = self.cb["get_agy_sessions"](sel)

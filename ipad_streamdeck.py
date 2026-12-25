@@ -1772,8 +1772,32 @@ def _save_agy_pins(pins_set):
         pass
 
 
-def handle_agy_session_action(conv_id, action):
-    """Pin, unpin, stop, or delete a local Antigravity conversation."""
+def _agy_titles_path():
+    base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ipad-streamdeck") if IS_WINDOWS else os.path.expanduser("~/.config/ipad-streamdeck")
+    return os.path.join(base, "agy_titles.json")
+
+
+def _load_agy_titles():
+    try:
+        with open(_agy_titles_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_agy_titles(titles_dict):
+    try:
+        p = _agy_titles_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(titles_dict, f, indent=2)
+    except Exception:
+        pass
+
+
+def handle_agy_session_action(conv_id, action, title=""):
+    """Pin, unpin, rename, stop, or delete a local Antigravity conversation."""
     if not conv_id or "/" in conv_id or "\\" in conv_id or ".." in conv_id:
         return
     if action in ("pin", "unpin"):
@@ -1783,6 +1807,14 @@ def handle_agy_session_action(conv_id, action):
         else:
             pins.discard(conv_id)
         _save_agy_pins(pins)
+    elif action == "rename":
+        titles = _load_agy_titles()
+        t = (title or "").strip()[:60]
+        if t:
+            titles[conv_id] = t
+        else:
+            titles.pop(conv_id, None)
+        _save_agy_titles(titles)
     elif action == "stop":
         import signal
         stopped_any = False
@@ -1826,6 +1858,10 @@ def handle_agy_session_action(conv_id, action):
         if conv_id in pins:
             pins.discard(conv_id)
             _save_agy_pins(pins)
+        titles = _load_agy_titles()
+        if conv_id in titles:
+            titles.pop(conv_id, None)
+            _save_agy_titles(titles)
         agy_bin = _find_agy_bin()
         if agy_bin:
             try:
@@ -1842,6 +1878,7 @@ def handle_agy_session_action(conv_id, action):
 def get_agy_sessions_payload(selected_id="AUTO"):
     agy_bin = _find_agy_bin()
     pins = _load_agy_pins()
+    titles = _load_agy_titles()
     sessions = []
     if agy_bin:
         try:
@@ -1857,13 +1894,14 @@ def get_agy_sessions_payload(selected_id="AUTO"):
                 )
                 if m:
                     cid = m.group(1)
+                    raw_title = (m.group(5).strip() or "(untitled)")
                     sessions.append({
                         "id": cid,
                         "size": m.group(2),
                         "modified": m.group(3),
                         "status": m.group(4),
                         "pinned": (cid in pins),
-                        "title": (m.group(5).strip() or "(untitled)")[:48],
+                        "title": (titles.get(cid) or raw_title)[:48],
                     })
         except Exception:
             pass
