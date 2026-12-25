@@ -12,8 +12,10 @@ import hashlib
 import http.client
 import json
 import os
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -233,6 +235,127 @@ class OpenDeckBridge:
         self._pending_clear = False
         self._pending_images = {}  # position -> msg dict
         self._pending_brightness = None
+        self._agy_lock = threading.Lock()
+        self._agy_contexts = set()
+        self._agy_last_svg = None
+        self._agy_fetching = False
+
+    def _find_agy_bin(self):
+        p = shutil.which("agy")
+        if p:
+            return p
+        for cand in (
+            os.path.expanduser("~/.local/bin/agy"),
+            "/usr/local/bin/agy",
+            "/usr/bin/agy",
+        ):
+            if os.path.isfile(cand):
+                return cand
+        return None
+
+    def _render_agy_quota_svg(self, g5, gw, c5, cw, err_txt=None):
+        def _col(pct):
+            if pct is None:
+                return "#64748B"
+            if pct >= 50:
+                return "#34D399"
+            if pct >= 20:
+                return "#FBBF24"
+            return "#F87171"
+
+        def _bar(y, lbl, pct):
+            w_bar = 0 if pct is None else max(3, int(round(82.0 * max(0, min(100, pct)) / 100.0)))
+            ptxt = "--" if pct is None else f"{int(pct)}%"
+            c = _col(pct)
+            return (
+                f'<text x="12" y="{y + 10}" fill="#94A3B8" font-family="sans-serif" font-size="11" font-weight="700">{lbl}</text>'
+                f'<rect x="34" y="{y + 2}" width="66" height="9" rx="4" fill="#1E2433"/>'
+                f'<rect x="34" y="{y + 2}" width="{int(w_bar * 66 / 82)}" height="9" rx="4" fill="{c}"/>'
+                f'<text x="134" y="{y + 10}" text-anchor="end" fill="#F1F5F9" font-family="sans-serif" font-size="11" font-weight="700">{ptxt}</text>'
+            )
+
+        if err_txt:
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
+                '<rect width="144" height="144" rx="18" fill="#0A0B0E"/>'
+                '<text x="72" y="42" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="12" font-weight="800">ANTIGRAVITY</text>'
+                f'<text x="72" y="84" text-anchor="middle" fill="#94A3B8" font-family="sans-serif" font-size="13" font-weight="600">{err_txt}</text>'
+                '</svg>'
+            )
+        else:
+            svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144">'
+                '<rect width="144" height="144" rx="18" fill="#0A0B0E"/>'
+                '<text x="72" y="21" text-anchor="middle" fill="#38BDF8" font-family="sans-serif" font-size="11" font-weight="800" letter-spacing="1">ANTIGRAVITY</text>'
+                '<text x="12" y="41" fill="#E2E8F0" font-family="sans-serif" font-size="11" font-weight="800">GEMINI</text>'
+                + _bar(47, "5h", g5)
+                + _bar(64, "7d", gw)
+                + '<line x1="12" y1="84" x2="132" y2="84" stroke="#1E2433" stroke-width="1"/>'
+                + '<text x="12" y="99" fill="#E2E8F0" font-family="sans-serif" font-size="11" font-weight="800">CLAUDE / GPT</text>'
+                + _bar(105, "5h", c5)
+                + _bar(122, "7d", cw)
+                + '</svg>'
+            )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _refresh_agy_quota(self):
+        with self._agy_lock:
+            if self._agy_fetching or not self._agy_contexts:
+                return
+            self._agy_fetching = True
+        try:
+            agy_bin = self._find_agy_bin()
+            if not agy_bin:
+                uri = self._render_agy_quota_svg(None, None, None, None, "agy not found")
+            else:
+                out = subprocess.check_output(
+                    [agy_bin, "usage", "--json"],
+                    stderr=subprocess.DEVNULL,
+                    timeout=12,
+                ).decode("utf-8", "ignore")
+                data = json.loads(out)
+                groups = ((data.get("command") or {}).get("data") or {}).get("groups") or []
+                g5 = gw = c5 = cw = None
+                for grp in groups:
+                    gname = (grp.get("name") or "").lower()
+                    is_gem = ("gemini" in gname)
+                    for b in (grp.get("buckets") or []):
+                        win = (b.get("window") or "").lower()
+                        frac = b.get("remaining_fraction")
+                        if frac is None:
+                            continue
+                        pct = int(round(float(frac) * 100.0))
+                        if is_gem:
+                            if win == "5h":
+                                g5 = pct
+                            elif win == "weekly":
+                                gw = pct
+                        else:
+                            if win == "5h":
+                                c5 = pct
+                            elif win == "weekly":
+                                cw = pct
+                uri = self._render_agy_quota_svg(g5, gw, c5, cw)
+            with self._agy_lock:
+                self._agy_last_svg = uri
+                ctxs = list(self._agy_contexts)
+            for ctx in ctxs:
+                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+        except Exception:
+            pass
+        finally:
+            with self._agy_lock:
+                self._agy_fetching = False
+
+    def _agy_quota_loop(self):
+        while self.running:
+            time.sleep(60.0)
+            if not self.running:
+                break
+            with self._agy_lock:
+                has_ctx = bool(self._agy_contexts)
+            if has_ctx:
+                self._refresh_agy_quota()
 
     def send_ws(self, obj):
         if self.ws and not self.ws.closed:
@@ -410,6 +533,7 @@ class OpenDeckBridge:
 
         threading.Thread(target=self.poll_ipad_server_loop, daemon=True).start()
         threading.Thread(target=self._event_sender_loop, daemon=True).start()
+        threading.Thread(target=self._agy_quota_loop, daemon=True).start()
 
         try:
             while self.running:
@@ -423,8 +547,31 @@ class OpenDeckBridge:
                 ev = msg.get("event")
                 if ev in ("setImage", "setBrightness"):
                     self._queue_bridge_event(msg)
+                elif ev == "willAppear":
+                    if msg.get("action") == "com.ipad.streamdeck.agyquota":
+                        ctx = msg.get("context")
+                        if ctx:
+                            with self._agy_lock:
+                                self._agy_contexts.add(ctx)
+                                cached_svg = self._agy_last_svg
+                            if cached_svg:
+                                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
+                            threading.Thread(target=self._refresh_agy_quota, daemon=True).start()
+                elif ev == "willDisappear":
+                    if msg.get("action") == "com.ipad.streamdeck.agyquota":
+                        ctx = msg.get("context")
+                        if ctx:
+                            with self._agy_lock:
+                                self._agy_contexts.discard(ctx)
                 elif ev == "keyDown":
                     act = msg.get("action", "")
+                    if act == "com.ipad.streamdeck.agyquota":
+                        ctx = msg.get("context")
+                        if ctx:
+                            with self._agy_lock:
+                                self._agy_contexts.add(ctx)
+                        threading.Thread(target=self._refresh_agy_quota, daemon=True).start()
+                        continue
                     ep = {
                         "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
                         "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",

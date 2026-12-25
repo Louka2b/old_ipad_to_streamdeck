@@ -89,6 +89,20 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.agyquota",
+      "Name": "Antigravity Quotas",
+      "Icon": "icons/agyquota",
+      "Tooltip": "Shows live Antigravity quotas (Gemini & Claude/GPT 5h + Weekly). Tap to refresh.",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/agyquota",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [
