@@ -146,6 +146,20 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.sunshine",
+      "Name": "Sunshine (Stream Host)",
+      "Icon": "icons/sunshine",
+      "Tooltip": "Démarre ou arrête le serveur de streaming Sunshine (ON / OFF)",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/sunshine",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [

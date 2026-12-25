@@ -245,6 +245,9 @@ class OpenDeckBridge:
         self._keepawake_contexts = set()
         self._keepawake_active = False
         self._keepawake_last_svg = None
+        self._sunshine_contexts = set()
+        self._sunshine_active = False
+        self._sunshine_last_svg = None
 
     def _render_keepawake_svg(self, active):
         if active:
@@ -294,6 +297,62 @@ class OpenDeckBridge:
                 self._keepawake_active = active
                 self._keepawake_last_svg = uri
                 ctxs = list(self._keepawake_contexts)
+            for ctx in ctxs:
+                self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
+        except Exception:
+            pass
+
+    def _render_sunshine_svg(self, active):
+        if active:
+            border = '<rect x="6" y="6" width="276" height="276" rx="34" fill="none" stroke="#F59E0B" stroke-width="6"/>'
+            sun_col = "#FBBF24"
+            ray_col = "#F59E0B"
+            pill_bg = "#451A03"
+            pill_fg = "#FBBF24"
+            pill_txt = "LIVE"
+            dot = '<circle cx="102" cy="242" r="7" fill="#FBBF24"/>'
+            txt_x = "156"
+        else:
+            border = ""
+            sun_col = "#64748B"
+            ray_col = "#475569"
+            pill_bg = "#161B26"
+            pill_fg = "#64748B"
+            pill_txt = "OFF"
+            dot = ""
+            txt_x = "144"
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="288" height="288" viewBox="0 0 288 288">'
+            '<rect width="288" height="288" rx="36" fill="#0A0B0E"/>'
+            + border
+            + f'<circle cx="144" cy="126" r="36" fill="none" stroke="{sun_col}" stroke-width="11"/>'
+            + f'<g stroke="{ray_col}" stroke-width="10" stroke-linecap="round">'
+            + '<line x1="144" y1="54" x2="144" y2="74"/>'
+            + '<line x1="144" y1="178" x2="144" y2="198"/>'
+            + '<line x1="72" y1="126" x2="92" y2="126"/>'
+            + '<line x1="196" y1="126" x2="216" y2="126"/>'
+            + '<line x1="93" y1="75" x2="107" y2="89"/>'
+            + '<line x1="181" y1="163" x2="195" y2="177"/>'
+            + '<line x1="195" y1="75" x2="181" y2="89"/>'
+            + '<line x1="107" y1="163" x2="93" y2="177"/>'
+            + '</g>'
+            + f'<rect x="74" y="226" width="140" height="32" rx="16" fill="{pill_bg}"/>'
+            + dot
+            + f'<text x="{txt_x}" y="249" text-anchor="middle" fill="{pill_fg}" font-family="DejaVu Sans,sans-serif" font-size="19" font-weight="700" letter-spacing="1.5">{pill_txt}</text>'
+            + '</svg>'
+        )
+        return "data:image/svg+xml;base64," + base64.b64encode(svg.encode("utf-8")).decode("ascii")
+
+    def _sync_sunshine_badge(self, toggle=False):
+        try:
+            action = "toggle" if toggle else "status"
+            res = http_post_json("/api/system/sunshine", {"action": action}, timeout=4)
+            active = bool(res.get("active")) if isinstance(res, dict) else False
+            uri = self._render_sunshine_svg(active)
+            with self._agy_lock:
+                self._sunshine_active = active
+                self._sunshine_last_svg = uri
+                ctxs = list(self._sunshine_contexts)
             for ctx in ctxs:
                 self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": uri, "target": 0}})
         except Exception:
@@ -687,6 +746,13 @@ class OpenDeckBridge:
                         if cached_svg:
                             self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
                         threading.Thread(target=self._sync_keepawake_badge, args=(False,), daemon=True).start()
+                    elif act_a == "com.ipad.streamdeck.sunshine" and ctx:
+                        with self._agy_lock:
+                            self._sunshine_contexts.add(ctx)
+                            cached_svg = self._sunshine_last_svg
+                        if cached_svg:
+                            self.send_ws({"event": "setImage", "context": ctx, "payload": {"image": cached_svg, "target": 0}})
+                        threading.Thread(target=self._sync_sunshine_badge, args=(False,), daemon=True).start()
                 elif ev == "willDisappear":
                     act_d = msg.get("action")
                     ctx = msg.get("context")
@@ -699,6 +765,9 @@ class OpenDeckBridge:
                     elif act_d == "com.ipad.streamdeck.keepawake" and ctx:
                         with self._agy_lock:
                             self._keepawake_contexts.discard(ctx)
+                    elif act_d == "com.ipad.streamdeck.sunshine" and ctx:
+                        with self._agy_lock:
+                            self._sunshine_contexts.discard(ctx)
                 elif ev == "keyDown":
                     act = msg.get("action", "")
                     if act == "com.ipad.streamdeck.keepawake":
@@ -707,6 +776,13 @@ class OpenDeckBridge:
                             with self._agy_lock:
                                 self._keepawake_contexts.add(ctx)
                         threading.Thread(target=self._sync_keepawake_badge, args=(True,), daemon=True).start()
+                        continue
+                    if act == "com.ipad.streamdeck.sunshine":
+                        ctx = msg.get("context")
+                        if ctx:
+                            with self._agy_lock:
+                                self._sunshine_contexts.add(ctx)
+                        threading.Thread(target=self._sync_sunshine_badge, args=(True,), daemon=True).start()
                         continue
                     if act == "com.ipad.streamdeck.agyquota":
                         ctx = msg.get("context")

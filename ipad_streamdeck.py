@@ -2608,6 +2608,19 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     active = _set_keepawake_state(not _get_keepawake_state())
                 self._send_json({"ok": True, "active": active})
 
+            elif path == "/api/system/sunshine":
+                body = self._read_json_body()
+                act = (body.get("action") or "toggle").lower()
+                if act == "status":
+                    active = _is_sunshine_running()
+                elif act == "on":
+                    active = _set_sunshine_state(True)
+                elif act == "off":
+                    active = _set_sunshine_state(False)
+                else:
+                    active = _set_sunshine_state(not _is_sunshine_running())
+                self._send_json({"ok": True, "active": active})
+
             elif path == "/api/cider/queue_open":
                 def _push_q():
                     def _on_art(ak, raw):
@@ -3122,6 +3135,88 @@ def _set_keepawake_state(enable):
             _keepawake_active = False
             print("[KeepAwake] DISABLED (normal power management restored)", flush=True)
         return _keepawake_active
+
+
+def _is_sunshine_running():
+    if IS_WINDOWS:
+        try:
+            out = subprocess.check_output(["tasklist", "/FI", "IMAGENAME eq sunshine.exe"], stderr=subprocess.DEVNULL, timeout=2).decode("utf-8", "ignore")
+            return "sunshine.exe" in out.lower()
+        except Exception:
+            return False
+    try:
+        if shutil.which("flatpak"):
+            out = subprocess.check_output(["flatpak", "ps", "--columns=application"], stderr=subprocess.DEVNULL, timeout=2).decode("utf-8", "ignore")
+            if "dev.lizardbyte.app.Sunshine" in out:
+                return True
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["pgrep", "-x", "sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _set_sunshine_state(enable):
+    enable = bool(enable)
+    if IS_WINDOWS:
+        try:
+            if enable:
+                subprocess.run(["sc", "start", "SunshineService"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+            else:
+                subprocess.run(["sc", "stop", "SunshineService"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+        except Exception:
+            pass
+        time.sleep(0.5)
+        return _is_sunshine_running()
+
+    if enable:
+        if _is_sunshine_running():
+            return True
+        has_flatpak = False
+        if shutil.which("flatpak"):
+            try:
+                r = subprocess.run(["flatpak", "info", "dev.lizardbyte.app.Sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+                has_flatpak = (r.returncode == 0)
+            except Exception:
+                pass
+        cmd = []
+        if shutil.which("systemd-run"):
+            cmd += ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]
+        if has_flatpak:
+            cmd += ["flatpak", "run", "dev.lizardbyte.app.Sunshine"]
+        elif shutil.which("sunshine"):
+            cmd += [shutil.which("sunshine")]
+        else:
+            return False
+        try:
+            subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            print("[Sunshine] STARTED:", " ".join(cmd), flush=True)
+        except Exception as e:
+            print("[Sunshine] start err:", e, flush=True)
+            return False
+        for _ in range(10):
+            time.sleep(0.2)
+            if _is_sunshine_running():
+                return True
+        return _is_sunshine_running()
+    else:
+        try:
+            if shutil.which("flatpak"):
+                subprocess.run(["flatpak", "kill", "dev.lizardbyte.app.Sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+        except Exception:
+            pass
+        try:
+            subprocess.run(["pkill", "-x", "sunshine"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2)
+        except Exception:
+            pass
+        print("[Sunshine] STOPPED", flush=True)
+        for _ in range(8):
+            time.sleep(0.15)
+            if not _is_sunshine_running():
+                return False
+        return _is_sunshine_running()
 
 
 def _set_screen_preview(target):
