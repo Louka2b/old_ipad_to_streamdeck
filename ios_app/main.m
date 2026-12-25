@@ -887,10 +887,12 @@ static UIImage *sharedColorWheelImage(int dim) {
     UIView *_agyInputBar;
     UITextField *_agyInputField;
     UILabel *_agyLogHdr;
+    UIButton *_agyStopBtn;
     NSArray *_agySessions;
     NSString *_agySelectedId;
     NSString *_agyMenuConvId;
     BOOL _agyMenuIsPinned;
+    BOOL _agyMenuIsActive;
     uint64_t _agyLastHtmlHash;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
@@ -4132,6 +4134,17 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [hdr addSubview:tl];
     [tl release];
 
+    _agyStopBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    _agyStopBtn.frame = CGRectMake(w - 318, 12, 86, 34);
+    _agyStopBtn.backgroundColor = [UIColor colorWithRed:0.76f green:0.18f blue:0.22f alpha:1.0f];
+    _agyStopBtn.layer.cornerRadius = 10.0f;
+    _agyStopBtn.titleLabel.font = [UIFont boldSystemFontOfSize:14.0f];
+    [_agyStopBtn setTitle:@"■ Stop" forState:UIControlStateNormal];
+    [_agyStopBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    _agyStopBtn.hidden = YES;
+    [_agyStopBtn addTarget:self action:@selector(onStopAgySessionTap) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:_agyStopBtn];
+
     UIButton *refBtn = [UIButton buttonWithType:UIButtonTypeCustom];
     refBtn.frame = CGRectMake(w - 222, 12, 94, 34);
     refBtn.backgroundColor = [UIColor colorWithRed:0.14f green:0.38f blue:0.74f alpha:1.0f];
@@ -4327,6 +4340,15 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     _agySessScroll.contentSize = CGSizeMake(sw, MAX(n * rowH, _agySessScroll.bounds.size.height));
 }
 
+- (void)onStopAgySessionTap {
+    if (!_agySelectedId || [_agySelectedId length] == 0) return;
+    NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:_agySelectedId, @"id", @"stop", @"action", nil];
+    NSData *jd = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+    if (jd && [jd length] > 0) {
+        [self sendFrameType:MSG_AGY_ACTION payload:[jd bytes] length:(uint32_t)[jd length]];
+    }
+}
+
 - (void)onLongPressAgySession:(UILongPressGestureRecognizer *)gr {
     if (gr.state != UIGestureRecognizerStateBegan) return;
     NSInteger idx = gr.view.tag;
@@ -4337,13 +4359,23 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [_agyMenuConvId release];
     _agyMenuConvId = [sid retain];
     _agyMenuIsPinned = [[s objectForKey:@"pinned"] boolValue];
+    _agyMenuIsActive = [[s objectForKey:@"status"] isEqualToString:@"active"];
     NSString *title = [s objectForKey:@"title"] ?: @"Conversation";
     NSString *pinTitle = _agyMenuIsPinned ? @"Unpin" : @"Pin to Top";
-    UIActionSheet *sheet = [[UIActionSheet alloc] initWithTitle:title
-                                                       delegate:self
-                                              cancelButtonTitle:@"Cancel"
-                                         destructiveButtonTitle:@"Delete Conversation"
-                                              otherButtonTitles:pinTitle, nil];
+    UIActionSheet *sheet = nil;
+    if (_agyMenuIsActive) {
+        sheet = [[UIActionSheet alloc] initWithTitle:title
+                                            delegate:self
+                                   cancelButtonTitle:@"Cancel"
+                              destructiveButtonTitle:@"Delete Conversation"
+                                   otherButtonTitles:pinTitle, @"Stop Session", nil];
+    } else {
+        sheet = [[UIActionSheet alloc] initWithTitle:title
+                                            delegate:self
+                                   cancelButtonTitle:@"Cancel"
+                              destructiveButtonTitle:@"Delete Conversation"
+                                   otherButtonTitles:pinTitle, nil];
+    }
     sheet.actionSheetStyle = UIActionSheetStyleBlackTranslucent;
     [sheet showFromRect:gr.view.bounds inView:gr.view animated:YES];
     [sheet release];
@@ -4356,6 +4388,8 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
         act = @"delete";
     } else if (buttonIndex == actionSheet.firstOtherButtonIndex) {
         act = _agyMenuIsPinned ? @"unpin" : @"pin";
+    } else if (_agyMenuIsActive && buttonIndex == actionSheet.firstOtherButtonIndex + 1) {
+        act = @"stop";
     }
     if (act) {
         NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:_agyMenuConvId, @"id", act, @"action", nil];
@@ -5095,6 +5129,7 @@ static int recv_exact(int fd, void *buf, size_t n) {
                                 for (NSDictionary *s in _agySessions) {
                                     if ([[s objectForKey:@"id"] isEqualToString:sel]) {
                                         _agyLogHdr.text = [s objectForKey:@"title"] ?: @"Live Transcript";
+                                        if (_agyStopBtn) _agyStopBtn.hidden = ![[s objectForKey:@"status"] isEqualToString:@"active"];
                                         break;
                                     }
                                 }

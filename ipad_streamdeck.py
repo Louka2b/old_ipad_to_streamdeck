@@ -1714,6 +1714,9 @@ def _read_agy_transcript_html(conv_id):
         return _wrap_agy_html(f'<div class="empty">Could not read transcript: {e}</div>')
 
 
+_agy_running_procs = {}  # conv_id -> Popen
+
+
 def send_agy_message(conv_id, text):
     """Send a prompt directly into an existing (or new) local Antigravity session via agy CLI."""
     agy_bin = _find_agy_bin()
@@ -1725,12 +1728,14 @@ def send_agy_message(conv_id, text):
             if conv_id and conv_id != "NEW":
                 cmd += ["--conversation", conv_id]
             cmd += ["--print", text]
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 cwd=BASE_DIR,
             )
+            if conv_id:
+                _agy_running_procs[conv_id] = proc
             # Push quick refreshes so iPad sees the new user message immediately!
             for delay in (0.6, 1.8):
                 time.sleep(delay)
@@ -1768,7 +1773,7 @@ def _save_agy_pins(pins_set):
 
 
 def handle_agy_session_action(conv_id, action):
-    """Pin, unpin, or delete a local Antigravity conversation."""
+    """Pin, unpin, stop, or delete a local Antigravity conversation."""
     if not conv_id or "/" in conv_id or "\\" in conv_id or ".." in conv_id:
         return
     if action in ("pin", "unpin"):
@@ -1778,6 +1783,44 @@ def handle_agy_session_action(conv_id, action):
         else:
             pins.discard(conv_id)
         _save_agy_pins(pins)
+    elif action == "stop":
+        import signal
+        stopped_any = False
+        proc = _agy_running_procs.pop(conv_id, None)
+        if proc is not None and proc.poll() is None:
+            try:
+                if IS_WINDOWS:
+                    proc.terminate()
+                else:
+                    proc.send_signal(signal.SIGINT)
+                stopped_any = True
+            except Exception:
+                pass
+        if not IS_WINDOWS:
+            try:
+                out = subprocess.check_output(["ps", "-eo", "pid=,comm=,args="], stderr=subprocess.DEVNULL, timeout=2).decode("utf-8", "ignore")
+                matched_pids = []
+                fallback_agy_pids = []
+                for line in out.splitlines():
+                    parts = line.strip().split(None, 2)
+                    if len(parts) < 3:
+                        continue
+                    pid, comm, args = int(parts[0]), parts[1], parts[2]
+                    if pid <= 1 or pid == os.getpid():
+                        continue
+                    if "agy" in comm and "server" not in args:
+                        if conv_id in args:
+                            matched_pids.append(pid)
+                        elif comm == "agy":
+                            fallback_agy_pids.append(pid)
+                targets = matched_pids if matched_pids else ([] if stopped_any else fallback_agy_pids)
+                for tp in targets:
+                    try:
+                        os.kill(tp, signal.SIGINT)
+                    except OSError:
+                        pass
+            except Exception:
+                pass
     elif action == "delete":
         pins = _load_agy_pins()
         if conv_id in pins:
