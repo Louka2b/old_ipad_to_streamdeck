@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Screen Preview Settings</title>
+<style>
+  body {
+    margin: 0; padding: 12px; background: #1e1e24; color: #e5e7eb;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 13px;
+  }
+  label { display: block; color: #9ca3af; font-size: 11.5px; margin-bottom: 6px; font-weight: 600; }
+  select {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    background: #111318; color: #f3f4f6; border: 1px solid #374151;
+    font-size: 13px; outline: none;
+  }
+  select:focus { border-color: #38bdf8; }
+  .hint { margin-top: 8px; color: #6b7280; font-size: 11px; line-height: 1.4; }
+</style>
+</head>
+<body>
+  <label for="screenSel">Monitor to Preview on iPad</label>
+  <select id="screenSel">
+    <option value="DP-1">DP-1 (Main)</option>
+    <option value="DP-2">DP-2 (Vertical)</option>
+    <option value="HDMI-A-1">HDMI-A-1</option>
+    <option value="ALL">All Screens</option>
+  </select>
+  <div class="hint">0% CPU/GPU usage when closed. Tap the key on your iPad to start/view, and Close to stop immediately.</div>
+
+<script>
+let ws = null;
+let uuid = '';
+let currentSettings = { screen: 'DP-1' };
+
+function saveSettings() {
+  const val = document.getElementById('screenSel').value;
+  currentSettings = { screen: val };
+  if (ws && ws.readyState === 1 && uuid) {
+    ws.send(JSON.stringify({ event: 'setSettings', context: uuid, payload: currentSettings }));
+  }
+}
+
+document.getElementById('screenSel').addEventListener('change', saveSettings);
+
+async function loadMonitors() {
+  try {
+    const r = await fetch('http://127.0.0.1:8765/api/monitors/list');
+    const data = await r.json();
+    const list = data.monitors || [];
+    if (list.length) {
+      const sel = document.getElementById('screenSel');
+      sel.innerHTML = '';
+      list.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m.name;
+        opt.textContent = m.label || m.name;
+        sel.appendChild(opt);
+      });
+      const allOpt = document.createElement('option');
+      allOpt.value = 'ALL';
+      allOpt.textContent = 'All Screens';
+      sel.appendChild(allOpt);
+      if (currentSettings.screen) sel.value = currentSettings.screen;
+    }
+  } catch (e) {}
+}
+
+function connectElgatoStreamDeckSocket(inPort, inPropertyInspectorUUID, inRegisterEvent, inInfo, inActionInfo) {
+  uuid = inPropertyInspectorUUID;
+  try {
+    const info = JSON.parse(inActionInfo || '{}');
+    const st = (info.payload && info.payload.settings) ? info.payload.settings : {};
+    if (st.screen) {
+      currentSettings.screen = st.screen;
+      document.getElementById('screenSel').value = st.screen;
+    }
+  } catch (e) {}
+
+  ws = new WebSocket('ws://127.0.0.1:' + inPort);
+  ws.onopen = function() {
+    ws.send(JSON.stringify({ event: inRegisterEvent, uuid: inPropertyInspectorUUID }));
+    ws.send(JSON.stringify({ event: 'getSettings', context: inPropertyInspectorUUID }));
+  };
+  ws.onmessage = function(ev) {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.event === 'didReceiveSettings' && msg.payload && msg.payload.settings && msg.payload.settings.screen) {
+        currentSettings.screen = msg.payload.settings.screen;
+        document.getElementById('screenSel').value = currentSettings.screen;
+      }
+    } catch (e) {}
+  };
+  loadMonitors();
+}
+</script>
+</body>
+</html>

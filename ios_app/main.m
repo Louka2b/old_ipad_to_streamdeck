@@ -38,6 +38,7 @@
 #define MSG_OD_BATCH         0x0D
 #define MSG_MON_DETAIL       0x0E
 #define MSG_AGY_SESSIONS     0x0F
+#define MSG_SCREEN_FRAME     0x30
 #define OD_IMG_CACHE_MAX     160
 
 static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
@@ -75,6 +76,7 @@ static uint64_t fnv1a_64(const uint8_t *data, uint32_t len) {
 #define MSG_AGY_SELECT       0x26
 #define MSG_AGY_SEND         0x27
 #define MSG_AGY_ACTION       0x28
+#define MSG_SCREEN_CTRL      0x29
 
 static UIColor *colorFromHex(NSString *hex, UIColor *fallback) {
     if (![hex isKindOfClass:[NSString class]] || [hex length] < 4) return fallback;
@@ -900,6 +902,11 @@ static UIImage *sharedColorWheelImage(int dim) {
     BOOL _agyMenuIsActive;
     BOOL _agySidebarCollapsed;
     uint64_t _agyLastHtmlHash;
+
+    // Full-Screen On-Demand PC Screen Preview Overlay (0% CPU when closed!)
+    UIView *_scrPrevOverlay;
+    UIImageView *_scrPrevIV;
+    UILabel *_scrPrevTitleLbl;
     BOOL _isDraggingMixerSlider;
     int _pcBrightness;
 
@@ -4598,6 +4605,92 @@ static BOOL readExactIOKitBattery(int *outPct, BOOL *outCharging) {
     [self sendFrameType:MSG_AGY_SELECT payload:NULL length:0];
 }
 
+// ---------------------------------------------------------------------------
+// Full-Screen PC Screen Preview Overlay (0% PC CPU when closed!)
+// ---------------------------------------------------------------------------
+- (void)buildScreenPreviewOverlayIfNeeded {
+    if (_scrPrevOverlay) return;
+    CGFloat w = self.view.bounds.size.width;
+    CGFloat h = self.view.bounds.size.height;
+
+    _scrPrevOverlay = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, h)];
+    _scrPrevOverlay.backgroundColor = [UIColor colorWithRed:0.025f green:0.032f blue:0.048f alpha:1.0f];
+    _scrPrevOverlay.opaque = YES;
+    _scrPrevOverlay.hidden = YES;
+    _scrPrevOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view insertSubview:_scrPrevOverlay belowSubview:_dimmerView];
+    [_scrPrevOverlay release];
+
+    UIView *hdr = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 54)];
+    hdr.backgroundColor = [UIColor colorWithRed:0.055f green:0.068f blue:0.098f alpha:1.0f];
+    hdr.opaque = YES;
+    [_scrPrevOverlay addSubview:hdr];
+    [hdr release];
+
+    _scrPrevTitleLbl = [[UILabel alloc] initWithFrame:CGRectMake(18, 12, 240, 30)];
+    _scrPrevTitleLbl.backgroundColor = hdr.backgroundColor;
+    _scrPrevTitleLbl.opaque = YES;
+    _scrPrevTitleLbl.font = [UIFont boldSystemFontOfSize:18.0f];
+    _scrPrevTitleLbl.textColor = [UIColor whiteColor];
+    _scrPrevTitleLbl.text = @"Screen Preview";
+    [hdr addSubview:_scrPrevTitleLbl];
+    [_scrPrevTitleLbl release];
+
+    NSArray *scrNames = [NSArray arrayWithObjects:@"DP-1", @"DP-2", @"HDMI-A-1", @"ALL", nil];
+    CGFloat bx = 270.0f;
+    for (NSInteger i = 0; i < (NSInteger)[scrNames count]; i++) {
+        NSString *sn = [scrNames objectAtIndex:i];
+        UIButton *sb = [UIButton buttonWithType:UIButtonTypeCustom];
+        sb.frame = CGRectMake(bx, 11, 96, 32);
+        sb.backgroundColor = [UIColor colorWithRed:0.12f green:0.16f blue:0.24f alpha:1.0f];
+        sb.layer.cornerRadius = 16.0f;
+        sb.layer.borderWidth = 1.0f;
+        sb.layer.borderColor = [UIColor colorWithRed:0.22f green:0.29f blue:0.42f alpha:1.0f].CGColor;
+        sb.titleLabel.font = [UIFont boldSystemFontOfSize:12.5f];
+        [sb setTitle:sn forState:UIControlStateNormal];
+        [sb setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        [sb addTarget:self action:@selector(onPickScreenPreview:) forControlEvents:UIControlEventTouchDown];
+        [hdr addSubview:sb];
+        bx += 104.0f;
+    }
+
+    UIButton *cBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+    cBtn.frame = CGRectMake(w - 114, 11, 96, 32);
+    cBtn.backgroundColor = [UIColor colorWithRed:0.65f green:0.16f blue:0.20f alpha:1.0f];
+    cBtn.layer.cornerRadius = 16.0f;
+    cBtn.titleLabel.font = [UIFont boldSystemFontOfSize:13.5f];
+    [cBtn setTitle:@"Close" forState:UIControlStateNormal];
+    [cBtn addTarget:self action:@selector(onCloseScreenPreview) forControlEvents:UIControlEventTouchDown];
+    [hdr addSubview:cBtn];
+
+    _scrPrevIV = [[UIImageView alloc] initWithFrame:CGRectMake(0, 54, w, h - 54)];
+    _scrPrevIV.backgroundColor = [UIColor blackColor];
+    _scrPrevIV.opaque = YES;
+    _scrPrevIV.contentMode = UIViewContentModeScaleAspectFit;
+    [_scrPrevOverlay addSubview:_scrPrevIV];
+    [_scrPrevIV release];
+}
+
+- (void)onPickScreenPreview:(UIButton *)sender {
+    NSString *sn = [sender titleForState:UIControlStateNormal];
+    if (!sn) return;
+    _scrPrevTitleLbl.text = [NSString stringWithFormat:@"Screen — %@", sn];
+    NSData *d = [sn dataUsingEncoding:NSUTF8StringEncoding];
+    [self sendFrameType:MSG_SCREEN_CTRL payload:[d bytes] length:(uint32_t)[d length]];
+}
+
+- (void)openScreenPreviewOverlay {
+    [self buildScreenPreviewOverlayIfNeeded];
+    _scrPrevOverlay.hidden = NO;
+    [self.view bringSubviewToFront:_scrPrevOverlay];
+}
+
+- (void)onCloseScreenPreview {
+    if (_scrPrevOverlay) _scrPrevOverlay.hidden = YES;
+    _scrPrevIV.image = nil;
+    [self sendFrameType:MSG_SCREEN_CTRL payload:NULL length:0];
+}
+
 - (void)onCustomBtnTap:(UIButton *)sender {
     NSArray *pages = [_config objectForKey:@"pages"];
     if ([pages isKindOfClass:[NSArray class]] && _currentPage < (NSInteger)[pages count]) {
@@ -5313,6 +5406,16 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [retained release];
                         });
                     }
+                } else if (mtype == MSG_SCREEN_FRAME && len > 0) {
+                    UIImage *img = [[UIImage imageWithData:buf] retain];
+                    if (img) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (_scrPrevOverlay && !_scrPrevOverlay.hidden && _scrPrevIV) {
+                                _scrPrevIV.image = img;
+                            }
+                            [img release];
+                        });
+                    }
                 } else if (mtype == MSG_OPEN_OVERLAY && len >= 1) {
                     uint8_t ov = ((const uint8_t *)[buf bytes])[0];
                     dispatch_async(dispatch_get_main_queue(), ^{
@@ -5322,6 +5425,8 @@ static int recv_exact(int fd, void *buf, size_t n) {
                             [self onToggleClipboardPanel];
                         } else if (ov == 3) {
                             [self openAgySessionsOverlay];
+                        } else if (ov == 4) {
+                            [self openScreenPreviewOverlay];
                         }
                     });
                 } else if (mtype == MSG_TERM_OUT && len > 0) {

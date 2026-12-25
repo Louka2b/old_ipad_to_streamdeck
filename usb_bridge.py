@@ -55,6 +55,7 @@ MSG_OPEN_OVERLAY = 0x0C
 MSG_OD_BATCH = 0x0D
 MSG_MON_DETAIL = 0x0E
 MSG_AGY_SESSIONS = 0x0F
+MSG_SCREEN_FRAME = 0x30
 OD_IMG_CACHE_MAX = 160
 
 
@@ -91,6 +92,7 @@ MSG_KILL_PROC = 0x25
 MSG_AGY_SELECT = 0x26
 MSG_AGY_SEND = 0x27
 MSG_AGY_ACTION = 0x28
+MSG_SCREEN_CTRL = 0x29
 
 
 def _usbmux_send(sock, msg_dict, tag=1):
@@ -399,10 +401,20 @@ class USBDeckBridge:
             return
         self.send_frame(MSG_AGY_SESSIONS, json.dumps(payload_dict).encode("utf-8"))
 
+    def push_screen_frame(self, jpg_bytes):
+        if not self.connected or not jpg_bytes:
+            return
+        self.send_frame(MSG_SCREEN_FRAME, jpg_bytes)
+
     def _drop_connection(self):
         self.connected = False
         self.mon_detail_metric = ""
         self.agy_viewing_id = ""
+        if "on_screen_ctrl" in self.cb:
+            try:
+                self.cb["on_screen_ctrl"]("")
+            except Exception:
+                pass
         self._sent_app_icons.clear()
         self._od_sent_hashes.clear()
         with self._od_cond:
@@ -607,6 +619,13 @@ class USBDeckBridge:
                                     except Exception:
                                         pass
                                 threading.Thread(target=_do_act, daemon=True).start()
+                        except Exception:
+                            pass
+                elif msg_type == MSG_SCREEN_CTRL:
+                    scr = payload.decode("utf-8", "ignore").strip()
+                    if "on_screen_ctrl" in self.cb:
+                        try:
+                            self.cb["on_screen_ctrl"](scr)
                         except Exception:
                             pass
                 elif msg_type == MSG_PING:

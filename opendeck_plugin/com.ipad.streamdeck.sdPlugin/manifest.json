@@ -117,6 +117,21 @@
           "ShowTitle": false
         }
       ]
+    },
+    {
+      "UUID": "com.ipad.streamdeck.screenpreview",
+      "Name": "Screen Preview (iPad)",
+      "Icon": "icons/screenpreview",
+      "Tooltip": "Live preview of a PC monitor on iPad (0% CPU when closed). Pick screen in settings.",
+      "PropertyInspectorPath": "pi_screen.html",
+      "Controllers": ["Keypad"],
+      "States": [
+        {
+          "Image": "icons/screenpreview",
+          "Title": "",
+          "ShowTitle": false
+        }
+      ]
     }
   ],
   "OS": [

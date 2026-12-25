@@ -652,6 +652,16 @@ class OpenDeckBridge:
                                 self._agy_contexts.add(ctx)
                         threading.Thread(target=self._refresh_agy_quota, daemon=True).start()
                         continue
+                    if act == "com.ipad.streamdeck.screenpreview":
+                        st = ((msg.get("payload") or {}).get("settings") or {})
+                        scr = st.get("screen") or "DP-1"
+                        def _open_scr(s=scr):
+                            try:
+                                http_post_json("/api/ipad/open_screen_preview", {"screen": s}, timeout=2)
+                            except Exception:
+                                pass
+                        threading.Thread(target=_open_scr, daemon=True).start()
+                        continue
                     ep = {
                         "com.ipad.streamdeck.terminal": "/api/ipad/open_terminal",
                         "com.ipad.streamdeck.clipboard": "/api/ipad/open_clipboard",

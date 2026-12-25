@@ -2241,6 +2241,8 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
             st = smart_home.get_public_config()
             st["lan_url"] = f"http://{get_lan_ip()}:{PORT}/smarthome"
             self._send_json(st)
+        elif path == "/api/monitors/list":
+            self._send_json({"monitors": _list_pc_monitors()})
         elif path == "/api/smarthome/qr.svg":
             try:
                 import segno
@@ -2536,6 +2538,14 @@ class StreamDeckHandler(BaseHTTPRequestHandler):
                     threading.Thread(target=_push_init, daemon=True).start()
                 self._send_json({"ok": True})
 
+            elif path == "/api/ipad/open_screen_preview":
+                body = self._read_json_body()
+                scr = (body.get("screen") or "DP-1").strip()
+                if USB_BRIDGE is not None:
+                    USB_BRIDGE.push_open_overlay(4)
+                _set_screen_preview(scr)
+                self._send_json({"ok": True, "screen": scr})
+
             elif path == "/api/ipad/settings":
                 body = self._read_json_body()
                 cfg = load_config()
@@ -2701,6 +2711,103 @@ def _queue_monitor_vcp(bus, vcp, val):
     with _monitor_cond:
         _monitor_pending[(int(bus), int(vcp))] = int(val)
         _monitor_cond.notify_all()
+
+
+# ---------------------------------------------------------------------------
+# On-Demand Screen Preview Streamer (0% CPU/GPU when closed!)
+# ---------------------------------------------------------------------------
+_scr_lock = threading.Lock()
+_scr_cond = threading.Condition(_scr_lock)
+_scr_target = ""  # "" = stopped (0% CPU), else monitor name ("DP-1", "DP-2", "HDMI-A-1", "ALL")
+
+
+def _list_pc_monitors():
+    mons = []
+    if IS_WINDOWS:
+        try:
+            import ctypes
+            from PIL import ImageGrab
+            im = ImageGrab.grab(all_screens=True)
+            mons.append({"name": "ALL", "x": 0, "y": 0, "w": im.width, "h": im.height, "label": f"All Screens ({im.width}x{im.height})"})
+        except Exception:
+            pass
+        return mons
+    try:
+        out = subprocess.check_output(["kscreen-doctor", "-o"], stderr=subprocess.DEVNULL, timeout=2.5).decode("utf-8", "ignore")
+        # Strip ANSI color escapes
+        out = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        cur_name = None
+        for line in out.splitlines():
+            m = re.match(r"^\s*Output:\s+\d+\s+(\S+)", line)
+            if m:
+                cur_name = m.group(1)
+            elif cur_name and "Geometry:" in line:
+                gm = re.search(r"Geometry:\s+(-?\d+),(-?\d+)\s+(\d+)x(\d+)", line)
+                if gm:
+                    x, y, w, h = int(gm.group(1)), int(gm.group(2)), int(gm.group(3)), int(gm.group(4))
+                    mons.append({"name": cur_name, "x": x, "y": y, "w": w, "h": h, "label": f"{cur_name} ({w}x{h})"})
+                    cur_name = None
+    except Exception:
+        pass
+    return mons
+
+
+def _set_screen_preview(target):
+    global _scr_target
+    with _scr_cond:
+        _scr_target = (target or "").strip()
+        _scr_cond.notify_all()
+
+
+def _screen_preview_worker_loop():
+    tmp_path = "/dev/shm/ipad_screen_preview.jpg" if (not IS_WINDOWS and os.path.isdir("/dev/shm")) else os.path.join(os.path.expanduser("~"), ".cache", "ipad_screen_preview.jpg")
+    cached_mons = []
+    last_mon_ts = 0.0
+    while True:
+        with _scr_cond:
+            while not _scr_target:
+                _scr_cond.wait()  # 0.0% CPU while closed!
+            target = _scr_target
+        if USB_BRIDGE is None or not USB_BRIDGE.connected:
+            _set_screen_preview("")
+            continue
+        try:
+            now = time.monotonic()
+            if not cached_mons or (now - last_mon_ts) > 15.0:
+                cached_mons = _list_pc_monitors()
+                last_mon_ts = now
+            im = None
+            if IS_WINDOWS and HAS_PIL:
+                from PIL import ImageGrab
+                im = ImageGrab.grab(all_screens=True)
+            elif not IS_WINDOWS and HAS_PIL and shutil.which("spectacle"):
+                r = subprocess.run(["spectacle", "-b", "-n", "-f", "-o", tmp_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+                if r.returncode == 0 and os.path.isfile(tmp_path):
+                    im = Image.open(tmp_path)
+                    im.load()
+            if im is not None:
+                if target and target.upper() != "ALL" and cached_mons:
+                    mon = next((m for m in cached_mons if m["name"].lower() == target.lower()), None)
+                    if mon:
+                        min_x = min(m["x"] for m in cached_mons)
+                        min_y = min(m["y"] for m in cached_mons)
+                        cx = max(0, mon["x"] - min_x)
+                        cy = max(0, mon["y"] - min_y)
+                        cx2 = min(im.width, cx + mon["w"])
+                        cy2 = min(im.height, cy + mon["h"])
+                        if cx2 > cx + 10 and cy2 > cy + 10:
+                            im = im.crop((cx, cy, cx2, cy2))
+                if im.mode != "RGB":
+                    im = im.convert("RGB")
+                im.thumbnail((960, 640), Image.BILINEAR)
+                buf = io.BytesIO()
+                im.save(buf, format="JPEG", quality=68, optimize=False)
+                jpg = buf.getvalue()
+                if jpg and _scr_target and USB_BRIDGE is not None and USB_BRIDGE.connected:
+                    USB_BRIDGE.push_screen_frame(jpg)
+        except Exception:
+            pass
+        time.sleep(0.15)
 
 
 def _init_usb_bridge():
@@ -3315,6 +3422,7 @@ def _init_usb_bridge():
         "get_agy_sessions": get_agy_sessions_payload,
         "on_agy_send": send_agy_message,
         "on_agy_action": handle_agy_session_action,
+        "on_screen_ctrl": _set_screen_preview,
     })
     USB_BRIDGE.start()
 
@@ -3437,6 +3545,7 @@ def main():
         pass
     threading.Thread(target=_widget_worker_loop, daemon=True).start()
     threading.Thread(target=_clipboard_and_ping_worker_loop, daemon=True).start()
+    threading.Thread(target=_screen_preview_worker_loop, daemon=True).start()
     threading.Thread(target=_obs_online_watcher_loop, daemon=True).start()
     threading.Thread(target=_monitor_worker_loop, daemon=True).start()
     _init_usb_bridge()
